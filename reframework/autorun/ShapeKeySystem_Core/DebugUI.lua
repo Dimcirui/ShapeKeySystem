@@ -373,9 +373,10 @@ function D.draw()
 end
 
 -- called once per frame after drawing: tells the backend whether a panel is visible (this one or
--- the d2d panel: panel_open / panel_signals)
-function D.end_frame(panel_open, panel_signals)
-    SKS.set_ui_open(drawn or panel_open == true, (drawn and want_signals) or panel_signals == true)
+-- the d2d panel: panel_open / panel_signals / panel_conditions)
+function D.end_frame(panel_open, panel_signals, panel_conditions)
+    SKS.set_ui_open(drawn or panel_open == true, (drawn and want_signals) or panel_signals == true,
+        panel_conditions == true)
     drawn = false
 end
 

@@ -14,7 +14,8 @@ local L = require("ShapeKeySystem_Core.I18n")
 -- width of a small text button, for right-aligned row actions (labels differ by language)
 local function tbw(label) return D.measure(W.small(), label) + 22 end
 
-local Page = {}
+-- 条件页打开时采样全部条件，其余时候只采样当前规则和驱动器用到的条件
+local Page = { want_conditions = true }
 local C = T.c
 local max, min, floor = math.max, math.min, math.floor
 

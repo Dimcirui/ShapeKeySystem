@@ -112,25 +112,32 @@ function C.reset() ctx.player = nil end
 
 -- One read of every condition into the cleared V; false when there is no hunter. The hunter is
 -- re-fetched every 60 frames.
-function C.sample(V, frame)
+-- wanted (optional): only the conditions someone reads are sampled; the rest stay nil
+local WEAPON = { weapon_type = true, weapon_form = true, charge_level = true, spirit_level = true }
+function C.sample(V, frame, wanted)
     frame = frame or 0
+    local function want(id) return not wanted or wanted[id] end
+    local weapon = not wanted
+    if wanted then for id in pairs(WEAPON) do if wanted[id] then weapon = true end end end
     if not ctx.player or frame >= ctx.refresh_at then
         ctx.player = call(sdk.get_managed_singleton("snow.player.PlayerManager"), "findMasterPlayer")
         ctx.refresh_at = frame + 60
     end
     local p = ctx.player
     if not p then return false end
-    local on = bool(call(p, "isWeaponOn"))
-    if on == nil then on = bool(call(p, "get_IsWeaponOn")) end
-    V.weapon_on = on
-    local wt = num(field(p, "_playerWeaponType"))
+    if want("weapon_on") then
+        local on = bool(call(p, "isWeaponOn"))
+        if on == nil then on = bool(call(p, "get_IsWeaponOn")) end
+        V.weapon_on = on
+    end
+    local wt = weapon and num(field(p, "_playerWeaponType"))
     if wt then
         V.weapon_type = wt
         V.weapon_form = weapon_form(wt, p)
         V.charge_level = charge_level(wt, p)
         if wt == LONG_SWORD then V.spirit_level = num(field(p, "_LongSwordGaugeLv")) or 0 end
     end
-    V.scroll = scroll()
+    if want("scroll") then V.scroll = scroll() end
     return true
 end
 

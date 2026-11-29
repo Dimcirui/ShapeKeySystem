@@ -57,7 +57,8 @@ function W.begin_batch(mesh)
     local context = W.adapter.write_context and W.adapter.write_context(mesh)
     local hashes = type(context) == "table" and context.hashes
     local ok, stamp = pcall(function() return hashes and hashes:get_address() end)
-    return {mesh = mesh, limit = W.limit(mesh), context = context, stamp = ok and stamp or nil,
+    -- 只有严格边界的适配器在 Lua 里检查上限；原生写入由插件检查，不必每次再读两次通道数
+    return {mesh = mesh, limit = W.adapter.strict_bounds and W.limit(mesh) or nil, context = context, stamp = ok and stamp or nil,
         native = native, idx = native and {}, val = native and {}, n = 0}
 end
 

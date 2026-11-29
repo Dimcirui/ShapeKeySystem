@@ -330,6 +330,9 @@ hunter.fields = { _playerWeaponType = 9, IsKijinKyouka = false, ["<DBState>k__Ba
 check(sample().weapon_form == "db_kijin", "dual blades demon mode")
 hunter.fields = { _playerWeaponType = 1, _BottleAwakeDurationTimer = 5.0 }
 check(sample().weapon_form == "sa_awakened", "switch axe amped")
+frame_no = frame_no + 1; Cnd.reset(); Cnd.sample(frame_no, { scroll = true })
+check(Cnd.V.scroll == "blue" and Cnd.V.weapon_type == nil and Cnd.V.weapon_form == nil and Cnd.V.weapon_on == nil,
+    "only the wanted conditions are sampled")
 hud_state = "SOMETHING_ELSE"; hunter.calls = {}
 V = sample()
 check(V.scroll == nil and V.weapon_on == nil, "unreadable scroll and weapon_on stay nil")

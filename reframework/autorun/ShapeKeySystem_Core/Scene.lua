@@ -16,7 +16,7 @@ end
 S.adapter = {}   -- set by SKS.init
 
 local M_CN = W.M_CN
-local clock = os.clock
+local clock = require("ShapeKeySystem_Core.Perf").clock   -- 只用于计时
 
 S.no_targets = {}   -- parent transform -> children signature known to hold no hunter mesh
 -- { root, faces } of the character the panel edits (Actors.override), or nil for the adapter's

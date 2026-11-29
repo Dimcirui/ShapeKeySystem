@@ -49,6 +49,33 @@ end
 
 X.adapter = {}   -- set by SKS.init
 
+-- 有原生插件时两只眼的局部旋转一次读完；绑定跟随 rig.eyes，插件调用失败后退回逐个读取。
+-- 只批量读取引擎骨骼本身；RE4R 从动画读取的眼睛（animation_eye）仍交给适配器的 eye_angles。
+local EQ = { x = 0, y = 0, z = 0, w = 1 }
+local function native_eyes(rig)
+    local eb = rig.eye_batch
+    if eb == nil or (eb and eb.eyes ~= rig.eyes) then
+        eb = false
+        local native = rawget(_G, "sks_native")
+        if type(native) == "table" and type(native.joint_read) == "function" then
+            local sides, addrs, modes = {}, {}, {}
+            local ok = pcall(function()
+                for side, j in pairs(rig.eyes) do
+                    if type(j) == "table" and j.animation_eye then error("wrapped eye") end
+                    if j then sides[#sides + 1], addrs[#addrs + 1], modes[#modes + 1] = side, j:get_address(), 2 end
+                end
+            end)
+            if ok and #addrs > 0 then eb = { eyes = rig.eyes, sides = sides, addrs = addrs, modes = modes, read = native.joint_read } end
+        end
+        rig.eye_batch = eb
+    end
+    if not eb then return nil end
+    local ok, f = pcall(eb.read, eb.addrs, eb.modes, eb.buf)
+    if not ok or type(f) ~= "table" then rig.eye_batch = false; return nil end
+    eb.buf = f
+    return eb, f
+end
+
 -- Read the raw channels into P (the adapter's read, normalised by full) and eye angles into
 -- rig.angles. eyes = state.eyes (neutral / invert); read_eyes = profile has eye nodes.
 function X.read(rig, P, inv_full, use_dict, eyes, read_eyes)
@@ -59,6 +86,25 @@ function X.read(rig, P, inv_full, use_dict, eyes, read_eyes)
     local ang = rig.angles
     local iy = eyes.invert.yaw and -1 or 1
     local ip = eyes.invert.pitch and -1 or 1
+    local eb, f
+    -- eye_local_rotation: 适配器的 eye_angles 对引擎骨骼也只是把局部旋转换成角度，可以批量读取
+    if not A.eye_angles or A.eye_local_rotation then eb, f = native_eyes(rig) end
+    if eb then
+        for i, side in ipairs(eb.sides) do
+            local b = (i - 1) * 14
+            local x, y, z, w = f[b + 4], f[b + 5], f[b + 6], f[b + 7]
+            if x and y and z and w then
+                EQ.x, EQ.y, EQ.z, EQ.w = x, y, z, w
+                local yaw, pitch = quat_to_yaw_pitch(EQ)
+                local n = eyes.neutral[side]
+                local a = ang[side]
+                a[1] = (yaw - n.yaw) * iy
+                a[2] = (pitch - n.pitch) * ip
+                a.fresh = true
+            end
+        end
+        return
+    end
     for side, j in pairs(rig.eyes) do
         if j then
             local yaw, pitch = angles_of(j)

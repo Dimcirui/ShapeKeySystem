@@ -78,6 +78,12 @@ function C.sample(frame, wanted)
     return true
 end
 
+-- 没有条件要读时清空上次的值；下次采样重新建立血量基线
+function C.clear()
+    for k in pairs(V) do V[k] = nil end
+    last_hp, last_max, last_frame = nil, nil, nil
+end
+
 -- 载入的规则里旧条件 id 改写成适配器给出的等价条件（就地修改）
 function C.migrate(cond)
     return game and game.migrate and game.migrate(cond) or false

@@ -10,7 +10,7 @@ local Version = require("ShapeKeySystem_Core.Version")
 local I18n = require("ShapeKeySystem_Core.I18n")
 local L = I18n
 
-local Page = { want_signals = true }
+local Page = { want_signals = false }
 local C = T.c
 local max, min = math.max, math.min
 
@@ -456,6 +456,8 @@ function Page.draw(ctx, x, y, w)
     local ns = ctx.st.native_signals
     if ns and ns.available then tabs[3] = { "record", "动画录制" } end
     local tab, th = W.tabs(ctx.state, x, y, w, tabs)
+    -- 只有动画录制页显示原生信号；调试页计时时不额外读取信号
+    Page.want_signals = tab == "record"
     local cy = y + th
     if tab == "debug" then return th + debug_tab(ctx, x, cy, w) end
     if tab == "record" then return th + native_card(ctx, x, cy, w) end

@@ -37,6 +37,7 @@ local SKS = { version = Version.number }
 local SETTINGS_PATH = U.path("settings.json")
 local LEGACY_PATH = "ArkitFaceDriver.json"
 local Perf = require("ShapeKeySystem_Core.Perf")
+local timer = Perf.clock   -- 只用于计时；调度仍用 os.clock
 local clock, max, min = os.clock, math.max, math.min
 
 -- ---------------------------------------------------------------- settings
@@ -1230,14 +1231,14 @@ local function known_names()
 end
 
 local function scan_full()
-    local scan_start = clock()
+    local scan_start = timer()
     if not C.prog then return end
     local scan_copies = C.preview_open or C.menu or C.cs_scene_search
     local res = Scene.scan({ index = C.index, scene_search = scan_copies or cfg.scene_search_always, min_hits = 3,
                              known = (not Writer.M_CNAME or SKS.adapter.hash_names) and known_names() or nil })
     if cfg.enabled and SKS.adapter.prepare_parts then SKS.adapter.prepare_parts(res.instances or res.parts) end
     -- 扫描分段：查找部件 / 记录部件路径 / 场景其余部分；状态重建在函数末尾记录
-    local rebuild_start = clock()
+    local rebuild_start = timer()
     Perf.record("scan_parts", res.parts_s or 0)
     Perf.record("scan_layout", res.layout_s or 0)
     Perf.record("scan_other", max(0, res.ms / 1000 - (res.parts_s or 0) - (res.layout_s or 0)))
@@ -1362,8 +1363,8 @@ local function scan_full()
     end
     Trail.event("scan: %s", state.debug.status)
     C.fire("scan")
-    Perf.record("scan_rebuild", clock() - rebuild_start)
-    Perf.record("scan", clock() - scan_start)
+    Perf.record("scan_rebuild", timer() - rebuild_start)
+    Perf.record("scan", timer() - scan_start)
 end
 
 local function root_address(root)
@@ -1441,7 +1442,7 @@ end
 -- index: the rig's place in `C.rigs`; rigs update on staggered frames when the interval is above 1.
 local function drive(rig, primary, index)
     local prog = C.prog
-    local t0 = clock()
+    local t0 = timer()
     local P = primary and C.P or C.Pbuf
     local expr_on = cfg.expression_enabled ~= false
     -- 关闭表情时不读取面部、不计算 Profile：输出全为零，`rig.W` 保留关闭前的值供重新开启时平滑。
@@ -1468,7 +1469,7 @@ local function drive(rig, primary, index)
             a.L[1], a.L[2], a.R[1], a.R[2] = gh.yaw, gh.pitch, gh.yaw, gh.pitch
         end
     end
-    local t1 = clock()
+    local t1 = timer()
     if update then
         Playback.apply(rig, P, C.inv_full, cfg.eyes)
         local s = cfg.expression.smoothing
@@ -1491,7 +1492,7 @@ local function drive(rig, primary, index)
         if touch_on then Touch.apply(prog, C.resolve_slot, out) end
         if Ext.any() then ext_skip = Ext.apply(prog, C.resolve_slot, out) end
     end
-    local t2 = clock()
+    local t2 = timer()
     local eps = cfg.write_epsilon
     local bad
     for _, t in ipairs(rig.targets) do
@@ -1512,7 +1513,7 @@ local function drive(rig, primary, index)
             t.stable = 0
         end
     end
-    local t3 = clock()
+    local t3 = timer()
     prof.read, prof.compute, prof.write = prof.read + (t1 - t0), prof.compute + (t2 - t1), prof.write + (t3 - t2)
     return bad
 end
@@ -1646,11 +1647,10 @@ local function refresh_actors()
     if changed then request_rescan(1) end
 end
 
--- The condition ids the rules of the set in effect and the drivers read; nil (all) while the panel
--- is open, so its live values stay complete.
+-- 当前规则配置和驱动器读到的条件 id；条件页打开时返回 nil（全部采样），页面上的实时值才完整。
 local cond_wanted = {}
 local function wanted_conditions()
-    if state.runtime.ui_open then return nil end
+    if C.want_conditions then return nil end
     for id in pairs(cond_wanted) do cond_wanted[id] = nil end
     local cur = CondExpr.current
     for _, st in ipairs(cur and cur.data.states or {}) do
@@ -1663,10 +1663,10 @@ local function wanted_conditions()
 end
 
 local function tick()
-    local section = clock()
+    local section = timer()
     -- 分段计时：调试页的细分耗时，各段互不重叠
     local function lap(name)
-        local t = clock()
+        local t = timer()
         Perf.record(name, t - section)
         section = t
     end
@@ -1800,13 +1800,17 @@ local function tick()
 
     lap("scan_check")
     -- conditional expressions: master hunter in gameplay only
-    C.cond_live = not C.menu and (CondExpr.current ~= nil or state.runtime.ui_open or Drivers.wants_cond())
-    local cond_start = clock()
-    if C.cond_live then Cnd.sample(f, wanted_conditions()) end
-    Perf.record("cond_sample", clock() - cond_start)
+    C.cond_live = not C.menu and (CondExpr.current ~= nil or C.want_conditions or Drivers.wants_cond())
+    local cond_start = timer()
+    if C.cond_live then
+        -- 没有被引用的条件时不调用游戏适配器
+        local wanted = wanted_conditions()
+        if wanted == nil or next(wanted) ~= nil then Cnd.sample(f, wanted) else Cnd.clear() end
+    end
+    Perf.record("cond_sample", timer() - cond_start)
     if CondExpr.update(C.cond_live and CondExpr.current ~= nil) then Sculpt.mark_dynamic() end
     if Touch.update() then Sculpt.mark_dynamic() end
-    if state.runtime.ui_open then C.update_cond_live() end
+    if C.want_conditions then C.update_cond_live() end
     local lp = live.procedural
     lp.blink = Proc.tick(clock(), f)
     lp.mouth = Proc.out.jawOpen or 0
@@ -1843,14 +1847,14 @@ local function tick()
     lap("drive")
     -- sculpt layer: lazy static weights on the channels the profile does not drive
     if cfg.enabled and #Sculpt.K.targets > 0 then
-        local t0 = clock()
+        local t0 = timer()
         local ok, w, err = pcall(Sculpt.tick, C.edit_mode, C.preview, cfg.write_epsilon)
         if not ok or err then
             drop_rigs("sculpt: " .. tostring(ok and err or w), QUICK_RESCAN)
         else
             prof.writes = prof.writes + w
         end
-        prof.write = prof.write + (clock() - t0)
+        prof.write = prof.write + (timer() - t0)
     end
     lap("sculpt")
     if C.save_at and f >= C.save_at then save_now() end
@@ -1871,9 +1875,9 @@ local function update_hold()
                 if #ready > 0 then targets[rig.face:get_address()] = ready end
             end
         end
-        local hold_start = clock()
+        local hold_start = timer()
         FaceHold.update(SKS.adapter, faces, targets)
-        Perf.record("face_hold", clock() - hold_start)
+        Perf.record("face_hold", timer() - hold_start)
     elseif FaceHold.active() then
         FaceHold.release()
     end
@@ -1911,11 +1915,11 @@ end
 
 -- 计时覆盖提前返回和延迟保存；游戏动画回调与面板绘制另行计量。
 function SKS.tick()
-    local started = clock()
+    local started = timer()
     Scene.sig_time = 0
     tick()
     SKS.audit_face_hold("late")
-    Perf.record("tick", clock() - started)
+    Perf.record("tick", timer() - started)
     Perf.record("sig_check", Scene.sig_time)
     prof.frames = prof.frames + 1
     prof_flush()
@@ -2956,11 +2960,13 @@ function SKS.call(cmd, args)
 end
 
 -- want_signals: compute live.signal (mapping editor / debug page open)
-function SKS.set_ui_open(open, want_signals)
+-- want_conditions: 条件页打开，采样全部条件并更新 live.cond
+function SKS.set_ui_open(open, want_signals, want_conditions)
     open = open and true or false
     NativeSignals.viewing = open and want_signals == true
     if state.runtime.ui_open ~= open then state.runtime.ui_open = open; bump("runtime") end
     C.want_signals = want_signals and true or false
+    C.want_conditions = open and want_conditions == true
 end
 
 -- ---------------------------------------------------------------- init / hooks

@@ -35,7 +35,7 @@ for _, p in ipairs(PAGES) do
     local ok, m = pcall(require, p.mod)
     if ok then page_impl[p.key] = m else page_impl[p.key] = false; page_load_err[p.key] = tostring(m) end
 end
-local ui = { page = "basic", toasts = {}, page_state = {}, win = nil, drag = nil, want_signals = false }
+local ui = { page = "basic", toasts = {}, page_state = {}, win = nil, drag = nil, want_signals = false, want_conditions = false }
 Panel.ui = ui
 
 -- ---------------------------------------------------------------- commands
@@ -304,7 +304,7 @@ function Panel.draw_inputs()
     if not ok then TextInput.clear(); toast("error", L.f("输入框：%s", tostring(e))) end
 end
 
-function Panel.ui_open() return Panel.open, Panel.open and ui.want_signals end
+function Panel.ui_open() return Panel.open, Panel.open and ui.want_signals, Panel.open and ui.want_conditions end
 
 -- active backend's draw callback (d2d draw / re.on_frame for ImGui)
 local function draw()
@@ -352,7 +352,7 @@ local function draw()
     local cy = body_y + 10
     cy = cy + draw_notices(st, cx, cy, cw)
     local ch = body_y + body_h - cy - 6
-    ui.want_signals = false
+    ui.want_signals, ui.want_conditions = false, false
     local impl = get_page(ui.page)
     if impl then
         local scroll_id = "page:" .. ui.page
@@ -376,6 +376,7 @@ local function draw()
         end
         W.end_scroll((tonumber(used) or 0) + 12)
         if impl.want_signals then ui.want_signals = true end
+        if impl.want_conditions then ui.want_conditions = true end
     end
 
     -- resize grip
@@ -404,9 +405,9 @@ end
 -- 绘制失败也记录耗时并向上层传递错误，两种后端共用同一计量入口。
 function Panel.draw()
     if not Panel.open then return end
-    local started = os.clock()
+    local started = Perf.clock()
     local ok, err = pcall(draw)
-    Perf.record("ui", os.clock() - started)
+    Perf.record("ui", Perf.clock() - started)
     if not ok then error(err, 0) end
 end
 

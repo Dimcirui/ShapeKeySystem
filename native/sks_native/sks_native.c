@@ -755,6 +755,67 @@ static int l_joint_poses(lua_State *L)
     return 1;
 }
 
+/* joint_read({joint...}, {mode...}, out?) -> out: 14 slots per joint, local position (3), local
+   rotation (4), world position (3), world rotation (4). mode bits: 1 local position, 2 local
+   rotation, 4 world position, 8 world rotation; only the requested parts are read, the others and
+   any part that cannot be read give false. `out` is reused when given | nil, error */
+typedef struct { REFrameworkMethodHandle position, rotation; } PoseMethods;
+static PoseMethods PM;
+static int pose_state;
+static int resolve_pose_methods(void)
+{
+    if (pose_state) return pose_state;
+    REFrameworkTDBHandle tdb = sdk->functions->get_tdb();
+    PoseMethods m;
+    m.position = sdk->tdb->find_method(tdb, "via.Joint", "get_Position");
+    m.rotation = sdk->tdb->find_method(tdb, "via.Joint", "get_Rotation");
+    pose_state = m.position && m.rotation ? 1 : -1;
+    if (pose_state == 1) PM = m;
+    return pose_state;
+}
+
+static void push_part(lua_State *L, int out, lua_Integer at, bool ok, const float *v, int n)
+{
+    for (int k = 0; k < n; ++k) {
+        if (ok && finite(v[k])) lua_pushnumber(L, v[k]); else lua_pushboolean(L, 0);
+        lua_rawseti(L, out, at + k);
+    }
+}
+
+static int l_joint_read(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    if (resolve_read_methods() != 1 || resolve_pose_methods() != 1) {
+        lua_pushnil(L); lua_pushstring(L, "joint methods missing"); return 2;
+    }
+    lua_Integer n = luaL_len(L, 1);
+    if (lua_istable(L, 3)) lua_pushvalue(L, 3); else lua_createtable(L, (int)(n * 14), 0);
+    int out = lua_gettop(L);
+    REFrameworkMethodHandle getters[4] = { RM.local_position, RM.local_rotation, PM.position, PM.rotation };
+    const int sizes[4] = { 3, 4, 3, 4 }, offsets[4] = { 0, 3, 7, 10 };
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, i);
+        void *joint = (void *)(uintptr_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        lua_rawgeti(L, 2, i);
+        lua_Integer mode = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        bool valid = managed(joint);
+        for (int part = 0; part < 4; ++part) {
+            float v[4] = { 0, 0, 0, 0 };
+            bool ok = false;
+            if (valid && (mode & (1 << part))) {
+                Ret r;
+                ok = call0(getters[part], joint, &r);
+                if (ok) memcpy(v, r.bytes, sizeof(float) * sizes[part]);
+            }
+            push_part(L, out, (i - 1) * 14 + offsets[part] + 1, ok, v, sizes[part]);
+        }
+    }
+    return 1;
+}
+
 /* joint_positions({joint...}) -> {x, y, z, ...}: local positions only (Wilds reads fcParam joints by
    their z); a joint that cannot be read gives false in its three slots | nil, error */
 static int l_joint_positions(lua_State *L)
@@ -853,12 +914,29 @@ static int l_layout_walk(lua_State *L)
 
 static int l_version(lua_State *L) { lua_pushinteger(L, NATIVE_VERSION); return 1; }
 
+/* now() -> seconds from QueryPerformanceCounter, for the per-stage timings (os.clock counts whole
+   milliseconds on Windows) */
+static int l_now(lua_State *L)
+{
+    static double inv_freq = 0;
+    LARGE_INTEGER t;
+    if (inv_freq == 0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        inv_freq = 1.0 / (double)f.QuadPart;
+    }
+    QueryPerformanceCounter(&t);
+    lua_pushnumber(L, (double)t.QuadPart * inv_freq);
+    return 1;
+}
+
 static void sks_register(lua_State *L)
 {
     static const luaL_Reg fns[] = { { "version", l_version }, { "pose_bind", l_pose_bind },
         { "pose_free", l_pose_free }, { "pose_read", l_pose_read }, { "write_weights", l_write_weights },
         { "motion_meshes", l_motion_meshes }, { "motion_curves", l_motion_curves },
         { "joint_poses", l_joint_poses }, { "joint_positions", l_joint_positions }, { "tap_weights", l_tap_weights }, { "layout_walk", l_layout_walk },
+        { "now", l_now }, { "joint_read", l_joint_read },
         { NULL, NULL } };
     lua_newtable(L);
     luaL_setfuncs(L, fns, 0);
