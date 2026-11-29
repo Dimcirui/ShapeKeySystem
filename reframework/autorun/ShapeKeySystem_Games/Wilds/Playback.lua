@@ -123,7 +123,7 @@ function A.matches(rig)
 end
 
 function A.inject(values)
-    local started = clock()
+    local started = Perf.clock()
     assert(A.valid(), "主猎人、场景或面部动画层已更换，播放已停止")
     -- 数量不变也可能更换输入布局；先核对全部哈希索引，再开始本批写入。
     for _, slot in ipairs(session.slots) do
@@ -135,7 +135,7 @@ function A.inject(values)
         session.changed[column] = true
         session.layer:call("setExtraValue(System.Int32, System.Single)", slot.index, values[column] + 0.0)
     end
-    Perf.record("raw_inject", clock() - started)
+    Perf.record("raw_inject", Perf.clock() - started)
 end
 
 function A.stop(restore)

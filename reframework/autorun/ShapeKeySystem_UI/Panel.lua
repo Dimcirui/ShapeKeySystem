@@ -404,9 +404,9 @@ end
 -- 绘制失败也记录耗时并向上层传递错误，两种后端共用同一计量入口。
 function Panel.draw()
     if not Panel.open then return end
-    local started = os.clock()
+    local started = Perf.clock()
     local ok, err = pcall(draw)
-    Perf.record("ui", os.clock() - started)
+    Perf.record("ui", Perf.clock() - started)
     if not ok then error(err, 0) end
 end
 

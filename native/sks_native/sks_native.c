@@ -853,12 +853,29 @@ static int l_layout_walk(lua_State *L)
 
 static int l_version(lua_State *L) { lua_pushinteger(L, NATIVE_VERSION); return 1; }
 
+/* now() -> seconds from QueryPerformanceCounter, for the per-stage timings (os.clock counts whole
+   milliseconds on Windows) */
+static int l_now(lua_State *L)
+{
+    static double inv_freq = 0;
+    LARGE_INTEGER t;
+    if (inv_freq == 0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        inv_freq = 1.0 / (double)f.QuadPart;
+    }
+    QueryPerformanceCounter(&t);
+    lua_pushnumber(L, (double)t.QuadPart * inv_freq);
+    return 1;
+}
+
 static void sks_register(lua_State *L)
 {
     static const luaL_Reg fns[] = { { "version", l_version }, { "pose_bind", l_pose_bind },
         { "pose_free", l_pose_free }, { "pose_read", l_pose_read }, { "write_weights", l_write_weights },
         { "motion_meshes", l_motion_meshes }, { "motion_curves", l_motion_curves },
         { "joint_poses", l_joint_poses }, { "joint_positions", l_joint_positions }, { "tap_weights", l_tap_weights }, { "layout_walk", l_layout_walk },
+        { "now", l_now },
         { NULL, NULL } };
     lua_newtable(L);
     luaL_setfuncs(L, fns, 0);

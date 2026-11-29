@@ -5,6 +5,12 @@ local P = { metrics = {} }
 local windows = {}
 local SIZE = 60
 
+-- 计时用的时钟（秒）：原生插件的 QueryPerformanceCounter，没有插件时退回 os.clock（Windows 上只精确到毫秒）。
+-- 插件在 Lua 状态创建时注册，脚本加载时已可用；时间基准与 os.clock 不同，不得混用。
+local native = rawget(_G, "sks_native")
+P.clock = type(native) == "table" and type(native.now) == "function" and native.now or os.clock
+P.precise = P.clock ~= os.clock
+
 -- 输入为秒，公开指标为毫秒；P95 每满一窗更新，平均值和峰值随调用更新。
 function P.record(name, elapsed)
     local window = windows[name]

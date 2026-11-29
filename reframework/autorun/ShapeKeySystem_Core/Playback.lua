@@ -7,7 +7,7 @@ local L = require("ShapeKeySystem_Core.I18n")
 local Recording = require("ShapeKeySystem_Core.Recording")
 local Analysis = require("ShapeKeySystem_Core.PlaybackAnalysis")
 local Perf = require("ShapeKeySystem_Core.Perf")
-local clock = os.clock
+local clock = Perf.clock   -- 只用于计时
 local R = { state = { rev = 0, files = {}, status = "stopped", elapsed = 0, duration = 0,
     speed = 1, loop = false, mode = "raw", message = "", supported = false }, epoch = 0 }
 local adapter, clip, values, last_time, catalog
