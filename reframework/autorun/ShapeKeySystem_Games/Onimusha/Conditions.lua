@@ -113,7 +113,23 @@ end
 
 function C.reset() last_context = nil end
 
-function C.sample(V)
+-- 条件分组：wanted 含某组的条件时才读取那一组
+local HEALTH = { hp_pct = true, hp_decreased = true, hp_increased = true }
+local ONI = { oni_mode = true, oni_energy_pct = true, oni_change_pct = true, oni_ultimate_ready = true }
+local BOW = { bow_aim = true, bow_quick_shot = true }
+local BATTLE = { in_battle = true, boss_battle = true }
+local SPEAK = { anyone_speaking = true, player_speaking = true }
+local STATE_IDS = { event_start = true }
+for _, row in ipairs(STATES) do STATE_IDS[row[1]] = true end
+local function any(wanted, set)
+    if not wanted then return true end
+    for id in pairs(set) do if wanted[id] then return true end end
+    return false
+end
+
+-- wanted (optional): only the conditions someone reads are sampled; the rest stay nil
+function C.sample(V, _, wanted)
+    local function want(id) return not wanted or wanted[id] end
     local manager = sdk.get_managed_singleton("app.PlayerManager")
     local info = call(manager, "getControllingPlayer")
     local context = call(info, "get_Context")
@@ -122,17 +138,23 @@ function C.sample(V)
     local changed = here ~= nil and last_context ~= nil and last_context ~= here
     last_context = here
     for _, row in ipairs(BOOLS) do
-        local value = call(manager, row[2])
-        if type(value) == "boolean" then V[row[1]] = value end
+        if want(row[1]) then
+            local value = call(manager, row[2])
+            if type(value) == "boolean" then V[row[1]] = value end
+        end
     end
-    local ok, target = pcall(manager.call, manager, "getInternalLockOnTarget")
-    if ok then V.lock_on = target ~= nil end
-    local health = call(call(context, "get_Chara"), "get_HealthManager")
-    local current, maximum = call(health, "get_Health"), call(health, "get_MaxHealth")
-    if not changed and finite(current) and current >= 0 and finite(maximum) and maximum > 0 then
-        V.hp, V.hp_max = current, maximum
+    if want("lock_on") then
+        local ok, target = pcall(manager.call, manager, "getInternalLockOnTarget")
+        if ok then V.lock_on = target ~= nil end
     end
-    local player = call(context, "get_Player")
+    if any(wanted, HEALTH) then
+        local health = call(call(context, "get_Chara"), "get_HealthManager")
+        local current, maximum = call(health, "get_Health"), call(health, "get_MaxHealth")
+        if not changed and finite(current) and current >= 0 and finite(maximum) and maximum > 0 then
+            V.hp, V.hp_max = current, maximum
+        end
+    end
+    local player = any(wanted, ONI) and call(context, "get_Player")
     if player then
         local oni = call(player, "get_IsOniModeOn")
         if type(oni) == "boolean" then V.oni_mode = oni end
@@ -143,33 +165,42 @@ function C.sample(V)
     end
 
     -- the bow is the sub weapon: aiming has no action state bit of its own
-    local entity = call(info, "get_CharacterEntity")
-    local sub = call(entity, "get_SubWeapon")
-    local aim, quick = call(sub, "isSubWeaponActionBowTwoHand"), call(sub, "isSubWeaponActionBowQuickShot")
-    if type(aim) == "boolean" then V.bow_aim = aim end
-    if type(quick) == "boolean" then V.bow_quick_shot = quick end
-    local drawn = call(call(entity, "get_AutoWeaponOnOffSupporter"), "isWeaponOn")
-    if type(drawn) == "boolean" then V.weapon_on = drawn end
+    local entity = (any(wanted, BOW) or want("weapon_on")) and call(info, "get_CharacterEntity")
+    if any(wanted, BOW) then
+        local sub = call(entity, "get_SubWeapon")
+        local aim, quick = call(sub, "isSubWeaponActionBowTwoHand"), call(sub, "isSubWeaponActionBowQuickShot")
+        if type(aim) == "boolean" then V.bow_aim = aim end
+        if type(quick) == "boolean" then V.bow_quick_shot = quick end
+    end
+    if want("weapon_on") then
+        local drawn = call(call(entity, "get_AutoWeaponOnOffSupporter"), "isWeaponOn")
+        if type(drawn) == "boolean" then V.weapon_on = drawn end
+    end
 
-    local character = call(info, "get_Character")
-    local event = call(character, "get_IsEventStart")
-    if type(event) == "boolean" then V.event_start = event end
-    bits = bits or read_bits()
-    local state = call(character, "getActionState")
-    if bits and math.type(state) == "integer" then
-        for _, row in ipairs(STATES) do
-            local bit = bits[row[2]]
-            if bit then V[row[1]] = state & bit == bit end
+    if any(wanted, STATE_IDS) then
+        local character = call(info, "get_Character")
+        local event = call(character, "get_IsEventStart")
+        if type(event) == "boolean" then V.event_start = event end
+        bits = bits or read_bits()
+        local state = call(character, "getActionState")
+        if bits and math.type(state) == "integer" then
+            for _, row in ipairs(STATES) do
+                local bit = bits[row[2]]
+                if bit then V[row[1]] = state & bit == bit end
+            end
         end
     end
 
-    local enemies = sdk.get_managed_singleton("app.EnemyManager")
-    local battle, boss = call(enemies, "isCheckBattleMode"), call(enemies, "isCheckBossBattleMode")
-    if type(battle) == "boolean" then V.in_battle = battle end
-    if type(boss) == "boolean" then V.boss_battle = boss end
+    if any(wanted, BATTLE) then
+        local enemies = sdk.get_managed_singleton("app.EnemyManager")
+        local battle, boss = call(enemies, "isCheckBattleMode"), call(enemies, "isCheckBossBattleMode")
+        if type(battle) == "boolean" then V.in_battle = battle end
+        if type(boss) == "boolean" then V.boss_battle = boss end
+    end
 
-    local speak = sdk.get_managed_singleton("app.SpeakManager")
-    local speaking = call(speak, "isWorking")
+    local speak = any(wanted, SPEAK) and sdk.get_managed_singleton("app.SpeakManager")
+    local speaking
+    if speak then speaking = call(speak, "isWorking") end
     if type(speaking) == "boolean" then
         V.anyone_speaking = speaking
         local work = call(field(speak, "_SingleWorkManager"), "get_Work")
@@ -178,8 +209,10 @@ function C.sample(V)
         V.player_speaking = speaker ~= nil and speaker ~= false and speaker == here
     end
 
-    local pause = call(sdk.get_managed_singleton("app.PauseManager"), "get_IsMenuPause")
-    if type(pause) == "boolean" then V.menu_pause = pause end
+    if want("menu_pause") then
+        local pause = call(sdk.get_managed_singleton("app.PauseManager"), "get_IsMenuPause")
+        if type(pause) == "boolean" then V.menu_pause = pause end
+    end
     return true
 end
 

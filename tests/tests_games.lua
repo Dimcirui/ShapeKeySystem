@@ -215,6 +215,11 @@ do
     OC.sample(V)
     check(V.hp == nil and V.dying == true, "Onimusha conditions: a new player context skips one HP sample")
     check(V.anyone_speaking == true and V.player_speaking == false, "Onimusha conditions: someone else speaks")
+    V = {}
+    OC.sample(V, 0, { oni_mode = true, act_attack = true })
+    check(V.oni_mode == true and V.act_attack == true and V.dying == nil and V.hp == nil and V.in_battle == nil
+        and V.bow_aim == nil and V.anyone_speaking == nil and V.menu_pause == nil and V.lock_on == nil,
+        "Onimusha conditions: only the wanted groups are read")
     sdk = { get_managed_singleton = function() return nil end }
     check(OC.sample({}) == false, "Onimusha conditions: no player manager samples nothing")
     sdk = keep_sdk

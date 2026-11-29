@@ -151,10 +151,16 @@ local Drivers = require("ShapeKeySystem_Core.Drivers")
 local wanted = Drivers.cond_ids({})
 check(next(wanted) == nil, "no driver reads a condition yet")
 
--- Wilds status drinks, bad conditions, time of day and weather (the open panel samples them all)
+-- Wilds status drinks, bad conditions, time of day and weather (the conditions page samples them all)
+local PanelUI = require("ShapeKeySystem_UI.Panel").ui
+-- the page sets its flags while it is drawn
+local function drawn(n) for _ = 1, n or 1 do CB.tick(); CB.frame(); CB.d2d_draw() end end
 KEYS[0x2E] = true; ticks(1); KEYS[0x2E] = false; ticks(1)
-check(st.runtime.ui_open == true, "panel opened for the live condition values")
-ticks(1)
+check(st.runtime.ui_open == true, "panel opened")
+PanelUI.page = "basic"; drawn(3)
+check(Cnd.V.combat ~= nil and Cnd.V.weather == nil and Cnd.V.stamina_pct == nil,
+    "another page open: only the conditions the rules read are sampled")
+PanelUI.page = "cond"; drawn(3)
 check(Cnd.V.bad_condition == "none" and Cnd.V.hot_drink == nil and Cnd.V.time_zone == 2
     and math.abs((Cnd.V.hour or 0) - 16.5) < 1e-6 and Cnd.V.weather == "Fertility",
     "Wilds: no bad condition, noon, 16:30, plenty")
@@ -176,6 +182,7 @@ check(f_off == false and f_on == true and Cnd.V.focus == false, "Wilds: focus wh
 HSTATE.sub_action = nil
 BAD._Poison, HSTATE["st.get_IsHotEffectActive"] = nil, nil
 ENV.zone, ENV.weather = 2, "Fertility"; ticks(1)
+PanelUI.page = "basic"
 KEYS[0x2E] = true; ticks(1); KEYS[0x2E] = false; ticks(1)
 check(st.runtime.ui_open == false, "panel closed again")
 

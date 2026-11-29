@@ -1647,11 +1647,10 @@ local function refresh_actors()
     if changed then request_rescan(1) end
 end
 
--- The condition ids the rules of the set in effect and the drivers read; nil (all) while the panel
--- is open, so its live values stay complete.
+-- 当前规则配置和驱动器读到的条件 id；条件页打开时返回 nil（全部采样），页面上的实时值才完整。
 local cond_wanted = {}
 local function wanted_conditions()
-    if state.runtime.ui_open then return nil end
+    if C.want_conditions then return nil end
     for id in pairs(cond_wanted) do cond_wanted[id] = nil end
     local cur = CondExpr.current
     for _, st in ipairs(cur and cur.data.states or {}) do
@@ -1801,13 +1800,17 @@ local function tick()
 
     lap("scan_check")
     -- conditional expressions: master hunter in gameplay only
-    C.cond_live = not C.menu and (CondExpr.current ~= nil or state.runtime.ui_open or Drivers.wants_cond())
-    local cond_start = clock()
-    if C.cond_live then Cnd.sample(f, wanted_conditions()) end
-    Perf.record("cond_sample", clock() - cond_start)
+    C.cond_live = not C.menu and (CondExpr.current ~= nil or C.want_conditions or Drivers.wants_cond())
+    local cond_start = timer()
+    if C.cond_live then
+        -- 没有被引用的条件时不调用游戏适配器
+        local wanted = wanted_conditions()
+        if wanted == nil or next(wanted) ~= nil then Cnd.sample(f, wanted) else Cnd.clear() end
+    end
+    Perf.record("cond_sample", timer() - cond_start)
     if CondExpr.update(C.cond_live and CondExpr.current ~= nil) then Sculpt.mark_dynamic() end
     if Touch.update() then Sculpt.mark_dynamic() end
-    if state.runtime.ui_open then C.update_cond_live() end
+    if C.want_conditions then C.update_cond_live() end
     local lp = live.procedural
     lp.blink = Proc.tick(clock(), f)
     lp.mouth = Proc.out.jawOpen or 0
@@ -2957,11 +2960,13 @@ function SKS.call(cmd, args)
 end
 
 -- want_signals: compute live.signal (mapping editor / debug page open)
-function SKS.set_ui_open(open, want_signals)
+-- want_conditions: 条件页打开，采样全部条件并更新 live.cond
+function SKS.set_ui_open(open, want_signals, want_conditions)
     open = open and true or false
     NativeSignals.viewing = open and want_signals == true
     if state.runtime.ui_open ~= open then state.runtime.ui_open = open; bump("runtime") end
     C.want_signals = want_signals and true or false
+    C.want_conditions = open and want_conditions == true
 end
 
 -- ---------------------------------------------------------------- init / hooks
