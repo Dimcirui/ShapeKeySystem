@@ -112,14 +112,39 @@ function A.is_part(name) return (name:find("ch02", 1, true) or name:find("ch03",
 
 -- Only faces and armour parts count: the game hangs props and effects on the hunter during
 -- emotes, and a signature that changed with them dropped and re-armed the rigs every few frames.
+-- 子节点地址与上次相同时沿用上次的名字签名，省去逐个读取名字；每 6 次仍完整比对一次，
+-- 以防释放后的地址被新对象复用。缓存只存地址和字符串，不持有引擎对象。
+local sig_cache = {}
+local SIG_FULL_EVERY = 6
 function A.signature(root)
+    local ok, root_addr, key = pcall(function()
+        local addrs, c = {}, root:call("get_Child")
+        while c do
+            addrs[#addrs + 1] = c:get_address()
+            c = c:call("get_Next")
+        end
+        return root:get_address(), table.concat(addrs, ",")
+    end)
+    if not ok then root_addr, key = nil, nil end
+    local e = root_addr and sig_cache[root_addr]
+    if e and e.key == key and e.reuse < SIG_FULL_EVERY then
+        e.reuse = e.reuse + 1
+        return e.sig
+    end
     local parts, c = {}, root:call("get_Child")
     while c do
         local name = go_name(c)
         if name:find("Player_Face", 1, true) == 1 or A.is_part(name) then parts[#parts + 1] = name end
         c = c:call("get_Next")
     end
-    return table.concat(parts, "|")
+    local sig = table.concat(parts, "|")
+    if not e and next(sig_cache) ~= nil then
+        local n = 0
+        for _ in pairs(sig_cache) do n = n + 1 end
+        if n >= 16 then sig_cache = {} end
+    end
+    if root_addr then sig_cache[root_addr] = { key = key, sig = sig, reuse = 0 } end
+    return sig
 end
 
 function A.eye_joints(face)

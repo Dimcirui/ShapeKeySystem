@@ -482,6 +482,37 @@ do
     check(wink and near(wink(ctx), 0.375), "maya: smiling eyes fade as the eye closes")
 end
 
+-- Wilds part signature: unchanged child addresses reuse the names, with a full read every 6 checks
+do
+    local reads = 0
+    local function node(addr, name)
+        local go = { call = function(_, m) if m == "get_Name" then reads = reads + 1; return name end end }
+        local t = { addr = addr, next = nil }
+        t.get_address = function() return t.addr end
+        t.call = function(self, m)
+            if m == "get_GameObject" then return go end
+            if m == "get_Next" then return self.next end
+        end
+        t.rename = function(n) name = n end
+        return t
+    end
+    local face, helm = node(0x100, "Player_Face"), node(0x200, "ch03_001_0013")
+    face.next = helm
+    local root = { get_address = function() return 0x50 end,
+        call = function(_, m) if m == "get_Child" then return face end end }
+    local s1 = Wilds.signature(root)
+    local before = reads
+    local s2 = Wilds.signature(root)
+    check(s1 == "Player_Face|ch03_001_0013" and s2 == s1 and reads == before,
+        "Wilds signature: same child addresses reuse the names")
+    helm.addr = 0x300; helm.rename("ch03_002_0013")
+    check(Wilds.signature(root) == "Player_Face|ch03_002_0013", "Wilds signature: a new child address reads the names again")
+    helm.rename("ch03_003_0013")
+    local seen
+    for _ = 1, 7 do seen = Wilds.signature(root) end
+    check(seen == "Player_Face|ch03_003_0013", "Wilds signature: a reused address is caught by the periodic full read")
+end
+
 -- eye angles: the plugin reads both eyes in one call and gives the same angles
 do
     local X = require("ShapeKeySystem_Core.Expression")
