@@ -297,6 +297,24 @@ do
         "Onimusha fallback weight: 0 while the region's bsControl moves, fades in after it holds still")
 end
 
+-- a stand-in for sks_native.joint_read over mock joints (address -> joint), 14 slots per joint
+local function fake_joint_read(by_addr, counter)
+    return function(addrs, modes, out)
+        if counter then counter.n = counter.n + 1 end
+        out = out or {}
+        local parts = { { 1, "get_LocalPosition", 0, { "x", "y", "z" } }, { 2, "get_LocalRotation", 3, { "x", "y", "z", "w" } },
+                        { 4, "get_Position", 7, { "x", "y", "z" } }, { 8, "get_Rotation", 10, { "x", "y", "z", "w" } } }
+        for i, a in ipairs(addrs) do
+            local j, b = by_addr[a], (i - 1) * 14
+            for _, part in ipairs(parts) do
+                local v = (modes[i] & part[1]) ~= 0 and j and j[part[2]] and j[part[2]](j) or nil
+                for k, key in ipairs(part[4]) do out[b + part[3] + k] = v and v[key] or false end
+            end
+        end
+        return out
+    end
+end
+
 -- Wilds bone fallback: face joints back up fcParam channels with the larger of the two values
 do
     local cal = json.load_file("ShapeKeySystem/builtin/mhwilds/face.json")
@@ -357,6 +375,31 @@ do
     P, h = read({ 52 })
     check(#h.bones.calibration.rules == 1 and P[1] == nil and P[33] == nil,
         "wilds bones: only rules for bound fcParam channels are evaluated")
+    -- the plugin reads the calibrated joints in one call and gives the same values
+    local by_addr, next_addr = {}, 0x4000
+    for id, spec in pairs(cal.joints) do
+        local j, a = joints[spec.bone], next_addr
+        next_addr = next_addr + 0x10
+        j.get_address = function() return a end
+        by_addr[a] = j
+    end
+    local calls = { n = 0 }
+    local same, bound = true, nil
+    for _, o in ipairs({ { 12, 37, 10 }, { 6.5, 20, 3 }, { 0, 10, 0 } }) do
+        offset["jaw.open"], offset["L_UpEyeLid.close"], offset["L_cornerLip.smile"] = o[1], o[2], o[3]
+        fc[52] = 0.002
+        sks_native = nil
+        local plain = read({ 1, 2, 33, 34, 52 })
+        sks_native = { joint_read = fake_joint_read(by_addr, calls) }
+        local batched
+        batched, bound = read({ 1, 2, 33, 34, 52 })
+        for _, n in ipairs({ 1, 2, 33, 34, 52 }) do
+            same = same and math.abs((batched[n] or -1) - (plain[n] or -2)) < 1e-9
+        end
+    end
+    check(same and calls.n == 3 and bound.bones.flat ~= nil, "wilds bones: one plugin call per read, the same values as the per-joint read")
+    sks_native = nil
+    for _, j in pairs(by_addr) do j.get_address = nil end
 end
 
 -- Wilds bone signals: named dictionary signals read from face joints (BoneReads)
@@ -398,6 +441,31 @@ do
     up, turn = 30, 90
     Wilds.read(h, P, 100)
     check(P[kc] == 1 and P[kl] == 1, "wilds bone signals: past full stays at 1")
+    -- the plugin reads every signal joint in one call and gives the same values
+    head.get_address = function() return 0x710 end
+    corner.get_address = function() return 0x720 end
+    lid.get_address = function() return 0x730 end
+    local calls = { n = 0 }
+    sks_native = { joint_read = fake_joint_read({ [0x710] = head, [0x720] = corner, [0x730] = lid }, calls) }
+    local hn = Wilds.bind(face, { kc, kl })
+    local same = true
+    for _, pose in ipairs({ { 0.6, 4 }, { -1.4 + 6, -0.8 + 30 * 0.525 }, { 30, 90 }, { -5, -10 } }) do
+        up, turn = pose[1], pose[2]
+        local plain, batched = {}, {}
+        local saved = sks_native
+        sks_native = nil; Wilds.read(h, plain, 100); sks_native = saved
+        Wilds.read(hn, batched, 100)
+        same = same and near(batched[kc], plain[kc]) and near(batched[kl], plain[kl])
+    end
+    check(same and calls.n == 4 and hn.signals.addrs and #hn.signals.addrs == 3,
+        "wilds bone signals: one plugin call per read, the same values as the per-joint read")
+    sks_native = { joint_read = function() error("plugin failed") end }
+    local fb = {}
+    up, turn = 30, 90
+    Wilds.read(hn, fb, 100)
+    check(fb[kc] == 1 and fb[kl] == 1 and hn.signals.addrs == nil, "wilds bone signals: a failed plugin call falls back for good")
+    sks_native = nil
+    head.get_address, corner.get_address, lid.get_address = nil, nil, nil
     local sig = Profile.load_signals()
     check(sig.by_name["eyeClose.L"] and sig.by_name["eyeClose.L"].key == kl,
         "wilds bone signals: the dictionary maps the name to the bone key")
@@ -412,6 +480,41 @@ do
     check(wink and near(wink(ctx), 0.75), "maya: smiling eyes follow lower lid x mouth corner")
     ctx.P[key("eyeClose.L")] = 0.5
     check(wink and near(wink(ctx), 0.375), "maya: smiling eyes fade as the eye closes")
+end
+
+-- eye angles: the plugin reads both eyes in one call and gives the same angles
+do
+    local X = require("ShapeKeySystem_Core.Expression")
+    local function eye(a, ang)
+        return { get_address = function() return a end, get_LocalRotation = function()
+            local y, x = math.rad(ang[1]) / 2, math.rad(ang[2]) / 2
+            return { x = math.sin(x) * math.cos(y), y = math.cos(x) * math.sin(y), z = -math.sin(x) * math.sin(y), w = math.cos(x) * math.cos(y) }
+        end }
+    end
+    local angL, angR = { 10, -5 }, { -8, 3 }
+    local L, R = eye(0x61, angL), eye(0x62, angR)
+    local settings = { invert = { yaw = false, pitch = true }, neutral = { L = { yaw = 1, pitch = 0 }, R = { yaw = -1, pitch = 0.5 } } }
+    local function rig() return { eyes = { L = L, R = R }, angles = { L = {}, R = {} }, params = {} } end
+    local plain, batched = rig(), rig()
+    local calls = { n = 0 }
+    sks_native = nil
+    X.read(plain, {}, 1, false, settings, true)
+    sks_native = { joint_read = fake_joint_read({ [0x61] = L, [0x62] = R }, calls) }
+    X.read(batched, {}, 1, false, settings, true)
+    local same = calls.n == 1
+    for _, side in ipairs({ "L", "R" }) do
+        for k = 1, 2 do same = same and math.abs((batched.angles[side][k] or 99) - (plain.angles[side][k] or -99)) < 1e-9 end
+    end
+    check(same and batched.angles.L.fresh, "eye angles: one plugin call for both eyes, the same angles as the per-joint read")
+    local wrapped = { eyes = { L = { animation_eye = true, get_address = function() return 0x63 end }, R = R },
+        angles = { L = {}, R = {} }, params = {} }
+    local keep = X.adapter
+    X.adapter = { eye_local_rotation = true, eye_angles = function() return 1, 2 end }
+    calls.n = 0
+    X.read(wrapped, {}, 1, false, settings, true)
+    X.adapter = keep
+    check(calls.n == 0 and wrapped.eye_batch == false, "eye angles: an eye read from the animation stays with the adapter")
+    sks_native = nil
 end
 
 print("GAMES FAILS:", gf)

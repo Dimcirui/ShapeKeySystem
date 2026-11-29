@@ -268,6 +268,8 @@ function A.eye_joints(face)
     return {L = call(face, "getJointByName(System.String)", "L_Eye") or NativeFace.eye(face, "L_Eye"),
             R = call(face, "getJointByName(System.String)", "R_Eye") or NativeFace.eye(face, "R_Eye")}
 end
+-- 引擎骨骼的眼睛只读局部旋转，Core 有原生插件时两只眼一次读完
+A.eye_local_rotation = true
 function A.eye_angles(eye)
     local q = type(eye) == "table" and eye.animation_eye and NativeFace.eye_rotation(eye)
         or type(eye) ~= "table" and call(eye, "get_LocalRotation()") or nil

@@ -234,13 +234,51 @@ local function bind_bones(face, keys)
     if #rules == 0 then return nil end
     local specs = bones.calibration.joints
     local addr = face:get_address()
-    return {
+    -- 有原生插件时 prefetch 一次读完这些骨骼（pos 读局部位置，rot 读局部旋转），sample 取其结果
+    local handle
+    local order, addrs, modes = {}, {}, {}
+    local okn = pcall(function()
+        for name, j in pairs(joints) do
+            if j then
+                order[#order + 1] = name
+                addrs[#addrs + 1] = j:get_address()
+                modes[#modes + 1] = specs[name].kind == "pos" and 1 or 2
+            end
+        end
+    end)
+    local index = {}
+    for i, name in ipairs(order) do index[name] = i end
+    local V3, V4 = {}, {}
+    for name in pairs(index) do V3[name], V4[name] = { x = 0, y = 0, z = 0 }, { x = 0, y = 0, z = 0, w = 1 } end
+    handle = {
         calibration = { joints = specs, rules = rules },
         raw_of = raw_of,
+        prefetch = function()
+            handle.flat = nil
+            local native = rawget(_G, "sks_native")
+            if not okn or #addrs == 0 or type(native) ~= "table" or type(native.joint_read) ~= "function"
+                or FaceHold.active() then return end
+            local ok, flat = pcall(native.joint_read, addrs, modes, handle.buf)
+            if ok and type(flat) == "table" then handle.buf, handle.flat = flat, flat end
+        end,
         -- one engine call per joint: position for pos joints, rotation for rot joints. While
         -- FaceHold holds the face the joints read neutral; its copy of the animated pose is used.
         sample = function(name)
             local spec = specs[name]
+            local f, i = handle.flat, index[name]
+            if f and i then
+                local b = (i - 1) * 14
+                if spec.kind == "pos" then
+                    local x, y, z = f[b + 1], f[b + 2], f[b + 3]
+                    if not (x and y and z) then return nil end
+                    local v = V3[name]; v.x, v.y, v.z = x, y, z
+                    return v
+                end
+                local x, y, z, w = f[b + 4], f[b + 5], f[b + 6], f[b + 7]
+                if not (x and y and z and w) then return nil end
+                local q = V4[name]; q.x, q.y, q.z, q.w = x, y, z, w
+                return nil, q
+            end
             local hp, hr = FaceHold.pose(addr, spec.bone or name)
             if hp then
                 if spec.kind == "pos" then return hp end
@@ -251,6 +289,7 @@ local function bind_bones(face, keys)
             return nil, M_LROT:call(j)
         end,
     }
+    return handle
 end
 
 -- Returns { n1, joint1, n2, joint2, ... } and the number of joints found; missing joints are skipped.
@@ -295,6 +334,7 @@ function A.read(handle, P, inv_full)
     local b = handle.bones
     if not b then return end
     -- bone values are already 0..1, the same scale as P (fcParam z normalised by full)
+    if b.prefetch then b.prefetch() end
     local values = B.evaluate(b.calibration, b.sample)
     for key, v in pairs(values) do
         local n = b.raw_of[key]

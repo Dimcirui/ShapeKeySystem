@@ -159,7 +159,26 @@ function R.bind(face, keys, sigs, jbn)
     end
     if #list == 0 then return nil end
     FaceHold.watch(watch)
-    return { head = head, list = list, addr = face:get_address() }
+    local h = { head = head, list = list, addr = face:get_address() }
+    -- 有原生插件时每帧一次读完：头部的世界位姿，rot 信号的局部旋转，pos 信号的世界位置
+    local native = rawget(_G, "sks_native")
+    if type(native) == "table" and type(native.joint_read) == "function" then
+        local ok = pcall(function()
+            local addrs, modes, at = {}, {}, {}
+            local function slot(j, mode)
+                local a = j:get_address()
+                local i = at[a]
+                if not i then i = #addrs + 1; at[a] = i; addrs[i], modes[i] = a, 0 end
+                modes[i] = modes[i] | mode
+                return i
+            end
+            h.head_i = slot(head, 12)
+            for _, b in ipairs(list) do b.ni = slot(b.j, b.sig.kind == "rot" and 2 or 4) end
+            h.addrs, h.modes = addrs, modes
+        end)
+        if not ok then h.addrs, h.modes = nil, nil end
+    end
+    return h
 end
 
 local function value(b, v)
@@ -168,10 +187,51 @@ local function value(b, v)
     return v <= 0 and 0 or (v < 1 and v or 1)
 end
 
+local Q, HQ = { x = 0, y = 0, z = 0, w = 1 }, { x = 0, y = 0, z = 0, w = 1 }
+
+-- 原生批量读取的结果：每个骨骼 14 格（局部位置 3、局部旋转 4、世界位置 3、世界旋转 4），读不到为 false
+local function read_flat(h, P, f)
+    local hb = (h.head_i - 1) * 14
+    local hx, hy, hz = f[hb + 8], f[hb + 9], f[hb + 10]
+    local head_ok = hx and hy and hz and f[hb + 11] and f[hb + 12] and f[hb + 13] and f[hb + 14]
+    if head_ok then HQ.x, HQ.y, HQ.z, HQ.w = f[hb + 11], f[hb + 12], f[hb + 13], f[hb + 14] end
+    for _, b in ipairs(h.list) do
+        local s, v = b.sig, nil
+        local base = (b.ni - 1) * 14
+        if s.kind == "rot" then
+            local qx, qy, qz, qw = f[base + 4], f[base + 5], f[base + 6], f[base + 7]
+            if qx and qy and qz and qw then
+                Q.x, Q.y, Q.z, Q.w = qx, qy, qz, qw
+                v = s.sign * (twist_deg(Q, b.rest, s.axis) - s.rest) / s.full
+            end
+        elseif head_ok then
+            local px, py, pz = f[base + 8], f[base + 9], f[base + 10]
+            if px and py and pz then
+                local ax, ay, az = qrot(HQ, px - hx, py - hy, pz - hz, true)
+                if not b.rest then b.rest, b.off = { ax, ay, az }, 0 end
+                local off = b.off or s.rest
+                local a = s.axis == 1 and ax or (s.axis == 2 and ay or az)
+                v = s.sign * (a - b.rest[s.axis] - off) / s.full
+            end
+        end
+        v = value(b, v)
+        if v then P[b.key] = v end
+    end
+end
+
 -- Writes each bound signal's 0..1 value into P[key]; a joint that cannot be read leaves its key.
 function R.read(h, P)
-    local m = methods()
     local held = FaceHold.active()
+    if h.addrs and not held then
+        local native = rawget(_G, "sks_native")
+        local ok, flat = pcall(native.joint_read, h.addrs, h.modes, h.buf)
+        if ok and type(flat) == "table" then
+            h.buf = flat
+            return read_flat(h, P, flat)
+        end
+        h.addrs = nil   -- 插件调用失败：之后照旧逐个读取
+    end
+    local m = methods()
     local hp, hq
     if not held then hp, hq = m.pos:call(h.head), m.rot:call(h.head) end
     local function local_pose(n)
