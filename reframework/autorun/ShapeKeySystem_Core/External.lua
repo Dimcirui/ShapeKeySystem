@@ -24,7 +24,18 @@ local slot_cache_for = nil
 
 local clock = os.clock
 
-local function norm(name) return (tostring(name):gsub("[%s_%-%.]", ""):lower()) end
+-- 规范化结果按原名缓存：驱动器和捏脸层每帧都按同一批键名查询
+local norm_cache, norm_count = {}, 0
+local function norm(name)
+    local k = norm_cache[name]
+    if k then return k end
+    k = (tostring(name):gsub("[%s_%-%.]", ""):lower())
+    if type(name) == "string" then
+        if norm_count >= 4096 then norm_cache, norm_count = {}, 0 end
+        norm_cache[name], norm_count = k, norm_count + 1
+    end
+    return k
+end
 E.norm = norm
 
 local function bump() E.rev = E.rev + 1; slot_cache = nil end

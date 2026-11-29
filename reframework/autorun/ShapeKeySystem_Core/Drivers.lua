@@ -419,7 +419,7 @@ local function recompile(g)
         if name then nslots = nslots + 1; slot = nslots; names[name] = slot end
         if err then cg.ok = false end
         if name == "live" and row.kind == "var" then cg.live = slot end
-        cg.rows[r] = { fn = fn, slot = slot }
+        cg.rows[r] = { fn = fn, slot = slot, at = { g, r } }
         vg.rows[r] = { value = 0, err = err, formula = formula }
     end
     cg.cond, cg.cond_ids = cond_seen, cond_ids
@@ -775,10 +775,15 @@ end
 -- Once per API tick. hi = the largest value a key takes (Sculpt.RANGE[2]); writable(name) is the
 -- adapter's channel check or nil. Returns true when any held value changed.
 local now_held, env = {}, {}
+local first = {}         -- actor id -> norm key -> { group, row } of the first row naming it (per tick)
+local pool = {}          -- actor id -> norm key -> { name, value }, reused for D.actor_values
+local last_value = {}    -- norm key -> value set on the last tick, to tell a change from a hold
 function D.tick(dt, hi, writable)
     if st.save_at and clock() >= st.save_at then D.save() end
     local groups = cfg.groups
-    for k in pairs(D.actor_values) do D.actor_values[k] = nil end
+    for _, values in pairs(D.actor_values) do
+        for n in pairs(values) do values[n] = nil end
+    end
     if not cfg.enabled or #groups == 0 then
         for _, vg in pairs(D.view.groups) do
             for _, v in pairs(vg.rows) do v.value, v.owner, v.dup = 0, nil, nil end
@@ -788,7 +793,10 @@ function D.tick(dt, hi, writable)
     D.time = D.time + dt
     D.view.time = D.time
     for k in pairs(now_held) do now_held[k] = nil end
-    local first = {}   -- actor id -> norm key -> { group, row } of the first row naming it
+    for _, seen in pairs(first) do
+        for n in pairs(seen) do seen[n] = nil end
+    end
+    local changed = false
     for g, grp in ipairs(groups) do
         local actor = D.actor_of(grp)
         local cg, vg = compiled[g], D.view.groups[g]
@@ -813,36 +821,45 @@ function D.tick(dt, hi, writable)
                 local n = Ext.norm(key)
                 x = U.clamp(x, 0, hi)
                 v.value = x
-                local seen = first[actor] or {}
-                first[actor] = seen
+                local seen = first[actor]
+                if not seen then seen = {}; first[actor] = seen end
                 local _, owner = Ext.get(key)
                 if seen[n] then
                     v.dup = seen[n]
                 elseif actor ~= D.current_actor then
-                    seen[n] = { g, r }
-                    local values = D.actor_values[actor] or {}
-                    D.actor_values[actor] = values
-                    values[n] = { name = key, value = x + 0.0 }
+                    seen[n] = c.at
+                    local values = D.actor_values[actor]
+                    if not values then values = {}; D.actor_values[actor] = values end
+                    local entries = pool[actor]
+                    if not entries then entries = {}; pool[actor] = entries end
+                    local e = entries[n]
+                    if not e then e = {}; entries[n] = e end
+                    e.name, e.value = key, x + 0.0
+                    values[n] = e
                 elseif owner and owner ~= D.OWNER then
                     v.owner = owner
                 else
-                    seen[n] = { g, r }
-                    Ext.set(D.OWNER, key, x + 0.0, Ext.DEFAULT_TTL)
+                    seen[n] = c.at
+                    x = x + 0.0
+                    Ext.set(D.OWNER, key, x, Ext.DEFAULT_TTL)
                     now_held[n] = key
+                    if last_value[n] ~= x or st.held[n] ~= key then changed = true end
+                    last_value[n] = x
                 end
             end
         end
     end
     -- keys no driver holds any more (switched off, renamed, removed) go back at once
+    -- true only when a held value or the set of held keys changed: a steady value needs no rewrite
     local released = false
     for n, name in pairs(st.held) do
         if not now_held[n] then
             if Ext.release(D.OWNER, name) then released = true end
-            st.held[n] = nil
+            st.held[n], last_value[n] = nil, nil
         end
     end
     for n, name in pairs(now_held) do st.held[n] = name end
-    return released or next(now_held) ~= nil
+    return released or changed
 end
 
 -- the character a group belongs to; "" (older files, games with one character) is the player's
