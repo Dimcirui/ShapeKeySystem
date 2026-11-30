@@ -78,6 +78,18 @@ def boot(data):
     G.lua_files = lua_files
     return L, G, to_lua
 
+def test_wilds_actors():
+    actor_data = tempfile.mkdtemp(prefix="sks_wilds_actors_")
+    shutil.copytree(os.path.join(GAME, "data", "ShapeKeySystem", "builtin"),
+                    os.path.join(actor_data, "ShapeKeySystem", "builtin"))
+    runtime, _, _ = boot(actor_data)
+    runtime.execute(open(os.path.join(HERE, "mock_sks.lua"), encoding="utf-8").read())
+    runtime.execute(open(os.path.join(HERE, "tests_wilds_actors.lua"), encoding="utf-8").read())
+
+if "--wilds-actors-only" in sys.argv:
+    test_wilds_actors()
+    sys.exit(0)
+
 if "--instances-only" in sys.argv:
     L, G, _ = boot(data)
     L.execute(open(os.path.join(HERE, "mock_sks.lua"), encoding="utf-8").read())
@@ -196,6 +208,7 @@ L7.execute(open(os.path.join(HERE, "mock_sks.lua"), encoding="utf-8").read())
 L7.execute(open(os.path.join(HERE, "tests_re9.lua"), encoding="utf-8").read())
 I7, _, _ = boot(data7)
 I7.execute(open(os.path.join(HERE, "tests_re9_input.lua"), encoding="utf-8").read())
+test_wilds_actors()
 from mm3ref import mm3
 want = mm3("eyeBlinkLeft".encode("utf-16-le"))
 print("murmur3 lua", G.MM3, "python", want, "ok" if G.MM3 == want else "FAIL")

@@ -591,13 +591,13 @@ end
 -- (Wilds: armor_names.json, generated from Modding-Toolkit's mhws_armor_sets.json); nil when unknown
 local armor_names = nil
 local function armor_name(model)
+    local A = SKS.adapter
     if armor_names == nil then
-        local A = SKS.adapter
         local d = A.id and A.model_names and U.load_json(U.path("builtin", A.id, A.model_names))
         armor_names = d and type(d.models) == "table" and d.models or false
     end
     local e = armor_names and model and armor_names[model]
-    return e and (I18n.lang == "en" and e.en or e.zh or e.en) or nil
+    return e and (I18n.lang == "en" and e.en or e.zh or e.en) or (A.actor_name and A.actor_name(model))
 end
 
 -- "ch03_032_5012" -> "护锁刃龙 α/β", "躯干" (A.slot_names; the slot number without one); nil when
@@ -1195,7 +1195,10 @@ end
 
 -- a profile picked by hand; `outfit` keeps automatic matching off while those parts stay worn
 local function mark_manual(id)
-    C.profile_manual = { id = id, hit = C.binding and C.binding.hit or nil, outfit = C.outfit }
+    -- NPC 的试用配置随编辑对象走，只有写入绑定后才成为该 NPC 的默认配置。
+    local actor = SKS.adapter.primary_scene_face and Scene.override and edited_actor() or nil
+    C.profile_manual = { id = id, hit = C.binding and C.binding.hit or nil, outfit = C.outfit, actor = actor }
+    if actor then C.profile_override = true else cfg.profile = id; save_soon() end
 end
 
 -- hash -> name for engines that only keep channel-name hashes: every name SKS knows (ARKit, the
@@ -1234,7 +1237,9 @@ local function scan_full()
     local scan_start = timer()
     if not C.prog then return end
     local scan_copies = C.preview_open or C.menu or C.cs_scene_search
-    local res = Scene.scan({ index = C.index, scene_search = scan_copies or cfg.scene_search_always, min_hits = 3,
+    -- NPC 的脸可以只有一个映射通道。猎人的全场景扫描仍要求三项匹配。
+    local min_hits = Scene.override and SKS.adapter.primary_scene_face and 1 or 3
+    local res = Scene.scan({ index = C.index, scene_search = scan_copies or cfg.scene_search_always, min_hits = min_hits,
                              known = (not Writer.M_CNAME or SKS.adapter.hash_names) and known_names() or nil })
     if cfg.enabled and SKS.adapter.prepare_parts then SKS.adapter.prepare_parts(res.instances or res.parts) end
     -- 扫描分段：查找部件 / 记录部件路径 / 场景其余部分；状态重建在函数末尾记录
@@ -1295,7 +1300,9 @@ local function scan_full()
     local man = C.profile_manual
     -- other parts / preset. A scan that finds no binding (loading, menus, an equipment rebuild in
     -- progress) keeps the user's choice: only a different binding replaces it.
-    if man and b and man.hit ~= b.hit then C.profile_manual, man = nil, nil end
+    if man and ((man.actor and man.actor ~= edited_actor()) or (b and man.hit ~= b.hit)) then
+        C.profile_manual, man = nil, nil
+    end
     if man and want and Profile.registry[man.id] then want = nil end                     -- the user's choice stands
     if want and not Profile.registry[want] then
         if C.missing_profile ~= want then
@@ -1312,7 +1319,7 @@ local function scan_full()
         auto = auto_profile()
         if not auto and C.outfit == "" and C.auto_profile == C.prog.id then auto = C.auto_profile end
     end
-    local pick = want or auto
+    local pick = want or auto or (man and man.actor and Profile.registry[man.id] and man.id)
     -- 未保存的映射修改优先：换装或绑定不切换配置，提示一次，保存或恢复后下次扫描再切换。
     local switch = (pick and pick ~= C.prog.id) or
         (not pick and C.profile_override and C.prog.id ~= cfg.profile and Profile.registry[cfg.profile])
@@ -1638,13 +1645,18 @@ C.mocap_ctx = { resolve = function(name) return C.resolve_slot(name) end, reache
 
 -- Collects the characters again; the edited one's faces become the primary scan
 local function refresh_actors()
-    local changed = Actors.refresh(armor_name)
+    local previous = Scene.override
+    local changed = Actors.refresh(armor_name, cfg.cutscene_drive)
     Scene.override = Actors.override()
     Drivers.current_actor, Drivers.default_actor = Actors.selected, Actors.player
     local a = state.actors
     a.list, a.selected, a.wanted, a.player_id, a.enabled = Actors.list, Actors.selected, Actors.wanted, Actors.player, true
     bump("actors")
-    if changed then request_rescan(1) end
+    if changed then
+        -- 猎人的主扫描由原有场景事件排期，角色列表刷新不能提前结束加载或过场等待。
+        if not SKS.adapter.primary_scene_face or previous or Scene.override then request_rescan(1) end
+        ActorInstances.refresh_soon()
+    end
 end
 
 -- 当前规则配置和驱动器读到的条件 id；条件页打开时返回 nil（全部采样），页面上的实时值才完整。
@@ -1715,6 +1727,7 @@ local function tick()
     C.prev_kind = (not stable) and kind or nil
     local menu = (not stable) and kind == "setup"
     local cutscene = (not stable) and kind == "playing" and cfg.cutscene_drive
+    local actors_ready = true
     if cutscene then
         -- a load finished: a new segment starts, whatever the hooks said before
         if prev_kind == "load" and CS.active then
@@ -1723,7 +1736,8 @@ local function tick()
             drop_rigs("cutscene loaded", nil)
             C.scan_at = {}
         end
-        cutscene_gate(f)
+        local segment_ready = cutscene_gate(f)
+        actors_ready = not SKS.adapter.primary_scene_face or segment_ready
         state.debug.status = "cutscene: " .. CS.status
     elseif CS.active then
         cs_end()
@@ -1735,12 +1749,12 @@ local function tick()
     local face = C.rigs[1] and C.rigs[1].face
     NativeSignals.tick(SKS.adapter, (face or not cutscene) and true or "hold", { face = face })
     lap("recorder")
-    if Actors.enabled() and f >= (C.actors_at or 0) then
+    if actors_ready and Actors.enabled() and f >= (C.actors_at or 0) then
         C.actors_at = f + 60
         refresh_actors()
     end
     local fallback_expression, fallback_eyes = fallback_tuning()
-    ActorInstances.tick(f, { enabled = cfg.enabled, cutscene_drive = cfg.cutscene_drive,
+    ActorInstances.tick(f, { enabled = cfg.enabled and actors_ready, cutscene_drive = cfg.cutscene_drive,
         profile = cfg.profile, expression = fallback_expression, eyes = fallback_eyes,
         expression_enabled = cfg.expression_enabled, expression_interval = cfg.actor_expression_interval,
         inv_full = C.inv_full, clamp = cfg.clamp, epsilon = cfg.write_epsilon, known = known_names() })
@@ -2039,7 +2053,6 @@ function cmds.set_profile(a)
     if state.mapping.dirty and not a.discard then return false, "E_UNSAVED", "映射尚未保存，请先保存或恢复配置" end
     local ok, code, msg = apply_profile(a.id, false)
     if not ok then return false, code, msg end
-    cfg.profile = a.id; save_soon()
     -- a choice made by hand wins over the parent preset's profile while that preset stays in effect
     -- (before, the rescan after apply_profile switched straight back to the preset's profile)
     mark_manual(a.id)
@@ -2380,7 +2393,6 @@ function cmds.create_profile(a)
     build_presets_state()
     local ok, code, msg = apply_profile(id, false)
     if not ok then return false, code, msg end
-    cfg.profile = id; save_soon()
     mark_manual(id)
     notice("info", I18n.f("已新建表情配置：%s", a.name))
     return true, nil, nil, { id = id }
@@ -2415,7 +2427,6 @@ function cmds.save_profile(a)
     build_presets_state()
     local ok, code, msg = apply_profile(id, true)
     if not ok then return false, code, msg end
-    cfg.profile = id; save_soon()
     mark_manual(id)
     notice("info", I18n.f("已保存表情配置：%s", name))
     return true, nil, nil, { id = id }
@@ -3509,6 +3520,7 @@ local function actor_arg(opts)
         return nil, "E_NOT_FOUND", "this game has one character: leave opts.actor out"
     end
     if a == nil then return Actors.selected end
+    if a == "" and SKS.adapter.legacy_actor_id then return SKS.adapter.legacy_actor_id end
     if type(a) ~= "string" or a == "" then return nil, "E_BAD_ARGS", "opts.actor: character id string" end
     if not known_actor(a) then return nil, "E_NOT_FOUND", "unknown character: " .. a end
     return a

@@ -162,10 +162,10 @@ do
     local gl = api.key_groups({ sculpt = "API_A" })
     check(gl and #gl == 1 and #gl[1].options == 2, "key_groups({sculpt}) lists a config's groups")
     local acts = api.actors()
-    check(#acts == 1 and acts[1].id == "" and acts[1].edited and api.actor_of({}) == "",
-        "one character: actors() has one entry with id \"\", actor_of() gives \"\"")
+    check(#acts == 3 and acts[1].id == "hunter" and acts[1].edited and api.actor_of(ROOT) == "hunter",
+        "Wilds: the selected hunter is present and both supported NPCs are known")
     local r0, c0 = api.select_sculpt("AVM", "API_A", { actor = "leon" })
-    check(not r0 and c0 == "E_NOT_FOUND", "one character: opts.actor other than \"\" is refused")
+    check(not r0 and c0 == "E_NOT_FOUND", "Wilds: unknown actors are refused")
     local r1, c1 = api.select_sculpt("AVM", "nope")
     local r2, c2 = api.select_sculpt("", "API_A")
     local r3, c3 = api.select_group_option("AVM", "G", -1)

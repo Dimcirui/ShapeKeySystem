@@ -24,6 +24,7 @@ local A = {
     name = "Monster Hunter Wilds",
     -- ShapeKeySystem_Native.dll writes each mesh's queued weights in one call
     native_write = true,
+    instance_auto_profile = true, skip_empty_actors = true,
     conditions = Cond,
     input = Input,
     playback = Playback,
@@ -66,6 +67,7 @@ local A = {
 }
 
 local M_JBN, M_DEMO_BUSY, M_DEMO_LOAD, M_CURRENT_STAGE
+local actor_scene_kind
 
 -- looked up on first use, so Scene lookups also work without A.init (toys/SKS_Mocap)
 local function jbn(tr, name)
@@ -104,6 +106,119 @@ end
 
 function A.is_face(tr) return jbn(tr, "fcParam_001") ~= nil end
 
+local NPCS = {
+    { id = 1, name = "NPC101_00_003", actor = "nata" },
+    { id = 2, name = "NPC101_00_004", actor = "nata" },
+    { id = 8, name = "NPC102_00_001", actor = "alma" },
+    { id = 13, name = "NPC102_00_906", actor = "alma" },
+}
+local NPC_BY_ROOT = {}
+for _, npc in ipairs(NPCS) do NPC_BY_ROOT[npc.name] = npc.actor end
+local NPC_MESH = {
+    ch00_507_0000 = "nata", ch00_507_0001 = "nata",
+    ch00_500_0000 = "alma", ch00_500_0004 = "alma",
+}
+local ACTOR_NAMES = { hunter = "猎人", nata = "纳塔", alma = "阿尔玛" }
+A.actor_ids = { "hunter", "nata", "alma" }
+A.legacy_actor_id = "hunter"
+
+function A.actor_name(id)
+    local name = ACTOR_NAMES[id]
+    return name and L.tr(name)
+end
+
+local function npc_face_name(name)
+    return name:match("^ch00_50[07]_%d%d%d%d$") ~= nil
+end
+
+local function npc_mesh_part(face)
+    local mesh = face:call("get_GameObject"):call("getComponent(System.Type)", sdk.typeof("via.render.Mesh"))
+    local resource = mesh and mesh:call("getMesh")
+    local path = resource and resource:call("get_ResourcePath")
+    return path and path:lower():match("([%w_]+)%.mesh")
+end
+
+-- 普通场景按 NPC 根节点认人。过场的对象名会变，以实际脸部资源路径兜底。
+local function npc_actor(face)
+    local parent = face:call("get_Parent")
+    local actor = parent and NPC_BY_ROOT[go_name(parent)]
+    if actor then return actor end
+    if actor_scene_kind == "playing" or npc_face_name(go_name(face)) then
+        return NPC_MESH[npc_mesh_part(face)]
+    end
+end
+
+function A.actor_of(face) return npc_actor(face) or "hunter" end
+
+function A.actor_of_part(part)
+    if type(part) ~= "string" then return nil end
+    local base = part:lower():match("([%w_]+)%.mesh") or part
+    if ACTOR_NAMES[base] then return base end
+    return NPC_MESH[base] or (A.is_part(base) and "hunter" or nil)
+end
+
+function A.faces(root)
+    local faces, child = {}, root:call("get_Child")
+    while child do
+        if A.face_rank(child) > 0 then faces[#faces + 1] = child end
+        child = child:call("get_Next")
+    end
+    return faces
+end
+
+function A.face_root(face) return face:call("get_Parent") end
+
+-- 猎人面板保留原有全场景搜索，纳塔和阿尔玛由独立实例接管。
+function A.primary_scene_face(face) return not npc_actor(face) end
+
+-- 只在刷新角色列表时从游戏取引用。场景扫描和生命周期释放由 Core 管理。
+function A.additional_faces(cutscene_drive)
+    local faces = {}
+    if actor_scene_kind == "playing" and cutscene_drive then
+        local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"),
+            sdk.find_type_definition("via.SceneManager"), "get_CurrentScene")
+        local motion = scene:call("findComponents(System.Type)", sdk.typeof("via.motion.Motion"))
+        for i = 0, motion:call("get_Length") - 1 do
+            local comp = motion:call("GetValue(System.Int32)", i)
+            local face = comp and comp:call("get_GameObject"):call("get_Transform")
+            if face and A.is_face(face) and npc_actor(face) then faces[#faces + 1] = face end
+        end
+    elseif actor_scene_kind == "stable" then
+        local mgr = sdk.get_managed_singleton("app.NpcManager")
+        for _, npc in ipairs(NPCS) do
+            local info = mgr and mgr:call("findNpcInfo_NpcId(System.Int32)", npc.id)
+            local obj = info and info:call("get_CharacterValid") and info:call("get_Object")
+            local root = obj and obj:call("get_Transform")
+            local child = root and root:call("get_Child")
+            while child do
+                if (npc_face_name(go_name(child)) or A.face_rank(child) > 0) and A.is_face(child) then
+                    faces[#faces + 1] = child
+                    break
+                end
+                child = child:call("get_Next")
+            end
+        end
+    end
+    return faces
+end
+
+function A.instances_ready(cutscene_drive)
+    return actor_scene_kind == "stable" or (actor_scene_kind == "playing" and cutscene_drive == true)
+end
+
+function A.parts(_, face)
+    if face and npc_actor(face) then return { face } end
+end
+
+function A.part_id(part)
+    local name = go_name(part)
+    if A.is_part(name) then return name end
+    local actor = npc_actor(part)
+    if not actor then return name end
+    local resource = npc_mesh_part(part)
+    return NPC_MESH[resource] == actor and resource or actor
+end
+
 -- a cutscene actor carries several transforms with fcParam joints; the Player_Face* child wins
 function A.face_rank(tr) return go_name(tr):find("Player_Face", 1, true) == 1 and 1 or 0 end
 
@@ -134,7 +249,11 @@ function A.signature(root)
     local parts, c = {}, root:call("get_Child")
     while c do
         local name = go_name(c)
-        if name:find("Player_Face", 1, true) == 1 or A.is_part(name) then parts[#parts + 1] = name end
+        if npc_face_name(name) then
+            parts[#parts + 1] = name .. "@" .. tostring(c:get_address())
+        elseif name:find("Player_Face", 1, true) == 1 or A.is_part(name) then
+            parts[#parts + 1] = name
+        end
         c = c:call("get_Next")
     end
     local sig = table.concat(parts, "|")
@@ -369,17 +488,20 @@ end
 
 A.model_names = "armor_names.json"   -- in builtin/mhwilds/
 -- the last digit of a part id (Arm, Body, Helmet, Leg, Waist)
-A.slot_names = { ["1"] = "腕部", ["2"] = "躯干", ["3"] = "头部", ["4"] = "腿部", ["5"] = "腰部" }
+A.slot_names = { ["1"] = "腕部", ["2"] = "躯干", ["3"] = "头部", ["4"] = "腿部", ["5"] = "腰部", face = "头部" }
 
 -- ch03_012_0014 -> "ch03_012_001", "4"; the representative is the slot-2 part of the model
 function A.model_of(part)
     if type(part) ~= "string" then return nil end
+    local actor = NPC_MESH[part] or (part == "nata" or part == "alma") and part
+    if actor then return actor, "face" end
     local model, slot = part:match("^(ch%d+_%d+_%d+)(%d)$")
     return model, slot
 end
 
 function A.representative_of(part)
-    local model = A.model_of(part)
+    local model, slot = A.model_of(part)
+    if slot == "face" then return model end
     return model and (model .. "2") or nil
 end
 
@@ -406,10 +528,12 @@ function A.gate(frame)
     dm = nil
     if busy or load then
         setup = false
+        actor_scene_kind = load and "load" or "playing"
         if load then return false, "cutscene loading", "load" end
         return false, "cutscene playing", "playing"
     end
     if setup or frame % 10 == 0 then setup = A.primary_ready() end
+    actor_scene_kind = setup and "stable" or "setup"
     if not setup then return false, "player not set up", "setup" end
     return true, nil, nil, frame % 5 == 0 and current_stage() or nil
 end
