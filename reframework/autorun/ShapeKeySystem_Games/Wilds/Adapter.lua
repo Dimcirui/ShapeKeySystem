@@ -109,16 +109,25 @@ local NPCS = {
     { id = 2, name = "NPC101_00_004", actor = "nata" },
     { id = 8, name = "NPC102_00_001", actor = "alma" },
     { id = 13, name = "NPC102_00_906", actor = "alma" },
+    { id = 10, name = "NPC102_00_010", actor = "gemma" },
+    { id = 0, name = "NPC101_00_002", actor = "erik" },
 }
-local NPC_BY_ROOT = {}
+local NPC_BY_ROOT, NPC_ACTOR = {}, {}
 local npc_roots = setmetatable({}, { __mode = "k" })
-for _, npc in ipairs(NPCS) do NPC_BY_ROOT[npc.name] = npc.actor end
+for _, npc in ipairs(NPCS) do
+    NPC_BY_ROOT[npc.name] = npc.actor
+    NPC_ACTOR[npc.actor] = true
+end
 local NPC_MESH = {
     ch00_507_0000 = "nata", ch00_507_0001 = "nata",
     ch00_500_0000 = "alma", ch00_500_0004 = "alma",
+    ch00_505_0000 = "gemma",
+    ch00_510_0000 = "erik", ch00_510_0004 = "erik",
 }
-local ACTOR_NAMES = { hunter = "猎人", nata = "纳塔", alma = "阿尔玛" }
-A.actor_ids = { "hunter", "nata", "alma" }
+local NPC_FACE_GROUP = {}
+for part in pairs(NPC_MESH) do NPC_FACE_GROUP[part:match("^ch00_(%d%d%d)_")] = true end
+local ACTOR_NAMES = { hunter = "猎人", nata = "纳塔", alma = "阿尔玛", gemma = "杰玛", erik = "艾瑞克" }
+A.actor_ids = { "hunter", "nata", "alma", "gemma", "erik" }
 A.legacy_actor_id = "hunter"
 
 function A.actor_name(id)
@@ -127,7 +136,7 @@ function A.actor_name(id)
 end
 
 local function npc_face_name(name)
-    return name:match("^ch00_50[07]_%d%d%d%d$") ~= nil
+    return NPC_FACE_GROUP[name:match("^ch00_(%d%d%d)_%d%d%d%d$")] == true
 end
 
 local function mesh_of(node)
@@ -166,8 +175,8 @@ function A.actor_of(face) return npc_actor(face) or "hunter" end
 -- 身体、服装和头发可能与猎人或另一个 NPC 共用资源。部件 ID 保留所属角色。
 local function npc_model(part)
     local actor, slot = part:match("^([a-z]+)_(.+)$")
-    if actor == "nata" or actor == "alma" then return actor, slot end
-    actor = NPC_MESH[part] or ((part == "nata" or part == "alma") and part)
+    if NPC_ACTOR[actor] then return actor, slot end
+    actor = NPC_MESH[part] or (NPC_ACTOR[part] and part)
     if actor then return actor, "face" end
 end
 
@@ -193,7 +202,7 @@ function A.face_root(face)
     return root
 end
 
--- 猎人面板保留原有全场景搜索，纳塔和阿尔玛由独立实例接管。
+-- 猎人面板保留原有全场景搜索，已识别的 NPC 由独立实例接管。
 function A.primary_scene_face(face) return not npc_actor(face) end
 
 -- 只在刷新角色列表时从游戏取引用。场景扫描和生命周期释放由 Core 管理。
@@ -566,7 +575,7 @@ end
 
 function A.representative_of(part)
     local model = A.model_of(part)
-    if model == "nata" or model == "alma" then return model end
+    if NPC_ACTOR[model] then return model end
     return model and (model .. "2") or nil
 end
 

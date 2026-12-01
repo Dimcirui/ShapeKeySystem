@@ -1,4 +1,4 @@
--- 两张 NPC 脸使用不同绑定。切换编辑角色前后，后台实例仍应用各自的表情和捏脸预设。
+-- NPC 使用独立绑定。切换编辑角色前后，后台实例仍应用各自的表情和捏脸预设。
 local names = {"JawOpen", "FaceSize"}
 local function mesh_part(name, resource_name, addr, count)
     local weights = {}
@@ -50,13 +50,17 @@ end
 
 local nata, nf = npc("NPC101_00_004", "ch00_507_0001", "ch00_507_0001", 0x7100, 0, 1, .002)
 local alma, af, aw = npc("NPC102_00_001", "ch00_500_0001", "ch00_500_0000", 0x8100, nil, 2, .006)
+local gemma, gf, gw = npc("NPC102_00_010", "ch00_505_0000", "ch00_505_0000", 0xA100, nil, 1, .003)
+local erik = npc("NPC101_00_002", "ch00_510_0000", "ch00_510_0000", 0xB100, 0, 2, .008)
+local erik_coat, ew = mesh_part("ch04_010_0000", "ch04_010_0000", 0xB200)
 local coat, nw = mesh_part("ch04_006_0001", "ch04_006_0001", 0x7200)
 local hair, hw = mesh_part("Hair", "ch01_507_0000", 0x7300)
 local shared, sw = mesh_part("ch03_012_0012", "ch03_012_0012", 0x7400)
 attach(nata, coat)
 attach(nf, hair)
 attach(nata, shared)
-local loaded = {[2] = nata, [8] = alma}
+attach(erik, erik_coat)
+local loaded = {[0] = erik, [2] = nata, [8] = alma, [10] = gemma}
 local singleton = sdk.get_managed_singleton
 sdk.get_managed_singleton = function(name)
     if name ~= "app.NpcManager" then return singleton(name) end
@@ -85,6 +89,8 @@ local function configure(actor, signal, sculpt)
 end
 configure("nata", 1, 0.35)
 configure("alma", 2, 0.75)
+configure("gemma", 1, 0.45)
+configure("erik", 2, 0.65)
 json.dump_file("ShapeKeySystem/user/alma/sculpt/trial.json", {
     schema = "sks.sculpt/1", name = "Trial sculpt", values = {FaceSize = .52},
 })
@@ -100,11 +106,21 @@ local function applied(weights, expression, sculpt)
 end
 
 ticks(180)
-assert(#api.actors() == 3 and SKS.state.actors.selected == "hunter")
+assert(#api.actors() == 5 and SKS.state.actors.selected == "hunter", "Gemma and Erik are listed alongside the existing actors")
 assert(api.actor_of(nata) == "nata" and api.actor_of(af) == "alma" and api.actor_of(nf) == "nata")
+assert(api.actor_of(gemma) == "gemma" and api.actor_of(gf) == "gemma" and api.actor_of(erik_coat) == "erik")
+assert(api.actor_of("ch00_505_0000") == "gemma" and api.actor_of("ch00_510_0004") == "erik")
 assert(applied(nw, .2, .35) and applied(aw, .6, .75), "clothes follow the NPC face signal without face shape keys")
 assert(applied(hw, .2, .35) and applied(sw, .2, .35), "nested hair and shared armour use the NPC binding")
 assert(api.actor_of("nata_ch03_012_0012") == "nata" and api.actor_of("ch03_012_0012") == "hunter")
+assert(applied(gw, .3, .45) and applied(ew, .8, .65), "Gemma's face and Erik's coat use their own bindings")
+assert(SKS.call("select_actor", {id = "gemma"}))
+ticks(60)
+assert(SKS.state.expression.profile.id == "gemma" and SKS.state.sculpt.preset.folder == "gemma")
+assert(SKS.call("select_actor", {id = "erik"}))
+ticks(60)
+assert(SKS.state.expression.profile.id == "erik" and SKS.state.sculpt.preset.folder == "erik")
+assert(SKS.state.scene.parts[1].id == "erik_ch04_010_0000" and applied(gw, .3, .45))
 assert(SKS.call("select_actor", {id = "alma"}))
 ticks(120)
 assert(SKS.state.scene.parts[1].id == "ch00_500_0000", "the part ID comes from the loaded mesh")
@@ -146,16 +162,22 @@ loaded[2] = nata
 ticks(150)
 assert(SKS.state.actors.selected == "nata" and applied(rw, .2, .35), "the selected NPC is restored when it reappears")
 local _, cutscene_face, cw = npc("DetachedTimelineActor", "FaceCopy", "ch00_507_0000", 0x9100, nil, 1, .002)
+local _, gemma_copy, gcw = npc("GemmaTimeline", "FaceCopy", "ch00_505_0000", 0xA300, nil, 1, .003)
+local _, erik_copy, ecw = npc("ErikTimeline", "FaceCopy", "ch00_510_0004", 0xB300, nil, 2, .008)
+local cutscene_faces = {cutscene_face, gemma_copy, erik_copy}
 local scene_call = SCENE.call
 SCENE.call = function(self, method, ty)
     if ty ~= "via.motion.Motion" or not DEMO.busy then return scene_call(self, method, ty) end
-    local component = {call = function() return cutscene_face:call("get_GameObject") end}
-    return {call = function(_, m) if m == "get_Length" then return 1 end; return component end}
+    return {call = function(_, m, i)
+        if m == "get_Length" then return #cutscene_faces end
+        return {call = function() return cutscene_faces[i + 1]:call("get_GameObject") end}
+    end}
 end
 loaded[2] = nil
 DEMO.busy = true
 ticks(120)
 assert(SKS.state.actors.selected == "nata" and applied(cw, .2, .35), "the renamed timeline face uses Nata's binding")
+assert(applied(gcw, .3, .45) and applied(ecw, .8, .65), "timeline meshes resolve to Gemma and Erik independently of object names")
 DEMO.busy = false
 loaded[2] = nata
 nf._joints = {}

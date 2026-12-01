@@ -162,8 +162,13 @@ do
     local gl = api.key_groups({ sculpt = "API_A" })
     check(gl and #gl == 1 and #gl[1].options == 2, "key_groups({sculpt}) lists a config's groups")
     local acts = api.actors()
-    check(#acts == 3 and acts[1].id == "hunter" and acts[1].edited and api.actor_of(ROOT) == "hunter",
-        "Wilds: the selected hunter is present and both supported NPCs are known")
+    check(#acts == 5 and acts[1].id == "hunter" and acts[1].edited and api.actor_of(ROOT) == "hunter",
+        "Wilds: the selected hunter is present and all four supported NPCs are known")
+    local by_id = {}
+    for _, actor in ipairs(acts) do by_id[actor.id] = actor end
+    check(by_id.gemma and by_id.gemma.folder == "gemma" and not by_id.gemma.present
+          and by_id.erik and by_id.erik.folder == "erik" and not by_id.erik.present,
+        "Wilds: Gemma and Erik have their own binding folders while absent")
     local r0, c0 = api.select_sculpt("AVM", "API_A", { actor = "leon" })
     check(not r0 and c0 == "E_NOT_FOUND", "Wilds: unknown actors are refused")
     local r1, c1 = api.select_sculpt("AVM", "nope")
