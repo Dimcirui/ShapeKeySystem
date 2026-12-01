@@ -85,6 +85,9 @@ local function configure(actor, signal, sculpt)
 end
 configure("nata", 1, 0.35)
 configure("alma", 2, 0.75)
+json.dump_file("ShapeKeySystem/user/alma/sculpt/trial.json", {
+    schema = "sks.sculpt/1", name = "Trial sculpt", values = {FaceSize = .52},
+})
 
 dofile(ENTRY)
 local SKS = require("ShapeKeySystem_Core.API")
@@ -107,13 +110,24 @@ ticks(120)
 assert(SKS.state.scene.parts[1].id == "ch00_500_0000", "the part ID comes from the loaded mesh")
 assert(SKS.state.expression.profile.id == "alma" and SKS.state.sculpt.preset.folder == "alma")
 assert(applied(nw, .2, .35) and applied(aw, .6, .75), "NPCs keep separate weights after switching")
+FC[1] = .004
 assert(SKS.call("set_profile", {id = "nata"}))
+assert(SKS.call("load_sculpt", {name = "Trial sculpt", folder = "alma"}))
 ticks(40)
-assert(SKS.state.expression.profile.id == "nata", "a manual NPC profile remains active through a rescan")
-assert(SKS.call("select_actor", {id = "hunter"}))
+assert(SKS.state.expression.profile.id == "nata" and SKS.state.sculpt.preset.name == "Trial sculpt",
+    "the manually selected profile and sculpt remain active through a rescan")
+assert(SKS.call("select_actor", {id = "hunter"}), "loading an already saved preset allows switching actors")
 ticks(60)
 assert(SKS.state.expression.profile.id == "arkit", "trying an NPC profile does not change the hunter default")
-assert(applied(aw, .6, .75), "the background NPC resumes its bound setup")
+assert(applied(aw, .4, .52), "the background NPC keeps its own manual choices")
+assert(SKS.call("select_actor", {id = "alma"}))
+ticks(60)
+assert(SKS.state.expression.profile.id == "nata" and SKS.state.sculpt.preset.name == "Trial sculpt",
+    "the NPC's manual choices reappear in the panel when selected again")
+assert(SKS.call("bind_config", {kind = "expression", name = "alma"}))
+ticks(60)
+assert(SKS.state.expression.profile.id == "alma" and SKS.state.sculpt.preset.name == "Trial sculpt",
+    "explicitly binding one config clears only that manual choice")
 assert(SKS.call("select_actor", {id = "nata"}))
 ticks(120)
 assert(SKS.state.expression.profile.id == "nata" and SKS.state.sculpt.preset.folder == "nata")
