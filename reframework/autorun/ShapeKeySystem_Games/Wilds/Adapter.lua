@@ -66,7 +66,7 @@ local A = {
     native_export = Recorder.export,
 }
 
-local M_JBN, M_DEMO_BUSY, M_DEMO_LOAD, M_CURRENT_STAGE
+local M_JBN, M_MESH_TYPE, M_DEMO_BUSY, M_DEMO_LOAD, M_CURRENT_STAGE
 local actor_scene_kind
 
 -- looked up on first use, so Scene lookups also work without A.init (toys/SKS_Mocap)
@@ -113,6 +113,7 @@ local NPCS = {
     { id = 13, name = "NPC102_00_906", actor = "alma" },
 }
 local NPC_BY_ROOT = {}
+local npc_roots = setmetatable({}, { __mode = "k" })
 for _, npc in ipairs(NPCS) do NPC_BY_ROOT[npc.name] = npc.actor end
 local NPC_MESH = {
     ch00_507_0000 = "nata", ch00_507_0001 = "nata",
@@ -131,10 +132,18 @@ local function npc_face_name(name)
     return name:match("^ch00_50[07]_%d%d%d%d$") ~= nil
 end
 
-local function npc_mesh_part(face)
-    local mesh = face:call("get_GameObject"):call("getComponent(System.Type)", sdk.typeof("via.render.Mesh"))
+local function mesh_of(node)
+    M_MESH_TYPE = M_MESH_TYPE or sdk.typeof("via.render.Mesh")
+    return node:call("get_GameObject"):call("getComponent(System.Type)", M_MESH_TYPE)
+end
+
+local function mesh_path(mesh)
     local resource = mesh and mesh:call("getMesh")
-    local path = resource and resource:call("get_ResourcePath")
+    return resource and resource:call("get_ResourcePath")
+end
+
+local function mesh_part(mesh)
+    local path = mesh_path(mesh)
     return path and path:lower():match("([%w_]+)%.mesh")
 end
 
@@ -144,17 +153,24 @@ local function npc_actor(face)
     local actor = parent and NPC_BY_ROOT[go_name(parent)]
     if actor then return actor end
     if actor_scene_kind == "playing" or npc_face_name(go_name(face)) then
-        return NPC_MESH[npc_mesh_part(face)]
+        return NPC_MESH[mesh_part(mesh_of(face))]
     end
 end
 
 function A.actor_of(face) return npc_actor(face) or "hunter" end
 
+-- 身体、服装和头发可能与猎人或另一个 NPC 共用资源。部件 ID 保留所属角色。
+local function npc_model(part)
+    local actor, slot = part:match("^([a-z]+)_(.+)$")
+    if actor == "nata" or actor == "alma" then return actor, slot end
+    actor = NPC_MESH[part] or ((part == "nata" or part == "alma") and part)
+    if actor then return actor, "face" end
+end
+
 function A.actor_of_part(part)
     if type(part) ~= "string" then return nil end
     local base = part:lower():match("([%w_]+)%.mesh") or part
-    if ACTOR_NAMES[base] then return base end
-    return NPC_MESH[base] or (A.is_part(base) and "hunter" or nil)
+    return npc_model(base) or ((base == "hunter" or A.is_part(base)) and "hunter" or nil)
 end
 
 function A.faces(root)
@@ -166,7 +182,12 @@ function A.faces(root)
     return faces
 end
 
-function A.face_root(face) return face:call("get_Parent") end
+function A.face_root(face)
+    local root = face:call("get_Parent")
+    local actor = root and npc_actor(face)
+    if actor then npc_roots[root] = { actor = actor, face = face:get_address() } end
+    return root
+end
 
 -- 猎人面板保留原有全场景搜索，纳塔和阿尔玛由独立实例接管。
 function A.primary_scene_face(face) return not npc_actor(face) end
@@ -206,17 +227,30 @@ function A.instances_ready(cutscene_drive)
     return actor_scene_kind == "stable" or (actor_scene_kind == "playing" and cutscene_drive == true)
 end
 
-function A.parts(_, face)
-    if face and npc_actor(face) then return { face } end
+local function visit_parts(node, visit)
+    visit(node)
+    local child = node:call("get_Child")
+    while child do
+        visit_parts(child, visit)
+        child = child:call("get_Next")
+    end
 end
 
-function A.part_id(part)
+-- 脸仍是表情信号源。写入目标包括角色树里的网格，由 Scene 筛掉没有形态键的部件。
+function A.parts(root)
+    if not npc_roots[root] then return end
+    local parts = {}
+    visit_parts(root, function(node) parts[#parts + 1] = node end)
+    return parts
+end
+
+function A.part_id(part, root, face, mesh)
     local name = go_name(part)
-    if A.is_part(name) then return name end
-    local actor = npc_actor(part)
-    if not actor then return name end
-    local resource = npc_mesh_part(part)
-    return NPC_MESH[resource] == actor and resource or actor
+    local owner = npc_roots[root]
+    if not owner then return name end
+    local actor, resource = owner.actor, mesh_part(mesh)
+    if part == face then return NPC_MESH[resource] == actor and resource or actor end
+    return actor .. "_" .. (resource or name)
 end
 
 -- a cutscene actor carries several transforms with fcParam joints; the Player_Face* child wins
@@ -232,11 +266,18 @@ function A.is_part(name) return (name:find("ch02", 1, true) or name:find("ch03",
 local sig_cache = {}
 local SIG_FULL_EVERY = 6
 function A.signature(root)
+    local owner = npc_roots[root]
     local ok, root_addr, key = pcall(function()
-        local addrs, c = {}, root:call("get_Child")
-        while c do
-            addrs[#addrs + 1] = c:get_address()
-            c = c:call("get_Next")
+        local addrs = {}
+        if owner then
+            addrs[1] = owner.face
+            visit_parts(root, function(node) addrs[#addrs + 1] = node:get_address() end)
+        else
+            local child = root:call("get_Child")
+            while child do
+                addrs[#addrs + 1] = child:get_address()
+                child = child:call("get_Next")
+            end
         end
         return root:get_address(), table.concat(addrs, ",")
     end)
@@ -246,15 +287,30 @@ function A.signature(root)
         e.reuse = e.reuse + 1
         return e.sig
     end
-    local parts, c = {}, root:call("get_Child")
-    while c do
-        local name = go_name(c)
-        if npc_face_name(name) then
-            parts[#parts + 1] = name .. "@" .. tostring(c:get_address())
-        elseif name:find("Player_Face", 1, true) == 1 or A.is_part(name) then
-            parts[#parts + 1] = name
+    local parts = {}
+    if owner then
+        -- 保留信号骨所在的脸和实际可驱动的网格。无形态键的特效挂点不会重建实例。
+        visit_parts(root, function(node)
+            local addr = node:get_address()
+            if addr == owner.face then parts[#parts + 1] = "face@" .. tostring(addr) end
+            local mesh = mesh_of(node)
+            local count = mesh and mesh:call("get_BlendShapeChannelNum")
+            if count and count > 0 then
+                -- getMesh 每次都可能新建资源包装对象。比较资源路径，不比较包装对象的地址。
+                parts[#parts + 1] = table.concat({ addr, mesh:get_address(), count, mesh_path(mesh) or "" }, ":")
+            end
+        end)
+    else
+        local child = root:call("get_Child")
+        while child do
+            local name = go_name(child)
+            if npc_face_name(name) then
+                parts[#parts + 1] = name .. "@" .. tostring(child:get_address())
+            elseif name:find("Player_Face", 1, true) == 1 or A.is_part(name) then
+                parts[#parts + 1] = name
+            end
+            child = child:call("get_Next")
         end
-        c = c:call("get_Next")
     end
     local sig = table.concat(parts, "|")
     if not e and next(sig_cache) ~= nil then
@@ -493,15 +549,15 @@ A.slot_names = { ["1"] = "腕部", ["2"] = "躯干", ["3"] = "头部", ["4"] = "
 -- ch03_012_0014 -> "ch03_012_001", "4"; the representative is the slot-2 part of the model
 function A.model_of(part)
     if type(part) ~= "string" then return nil end
-    local actor = NPC_MESH[part] or (part == "nata" or part == "alma") and part
-    if actor then return actor, "face" end
+    local actor, slot = npc_model(part)
+    if actor then return actor, slot end
     local model, slot = part:match("^(ch%d+_%d+_%d+)(%d)$")
     return model, slot
 end
 
 function A.representative_of(part)
-    local model, slot = A.model_of(part)
-    if slot == "face" then return model end
+    local model = A.model_of(part)
+    if model == "nata" or model == "alma" then return model end
     return model and (model .. "2") or nil
 end
 

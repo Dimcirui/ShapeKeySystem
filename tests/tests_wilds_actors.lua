@@ -1,29 +1,61 @@
 -- 两张 NPC 脸使用不同绑定。切换编辑角色前后，后台实例仍应用各自的表情和捏脸预设。
 local names = {"JawOpen", "FaceSize"}
-local function npc(root_name, face_name, mesh_name, addr)
+local function mesh_part(name, resource_name, addr, count)
     local weights = {}
+    local resource_address = addr + 2
     local mesh = setmetatable({
-        get_address = function() return addr + 2 end,
-        get_BlendShapeChannelNum = function() return #names end,
-        get_BlendShapeChannelWeightCount = function() return #names end,
+        get_address = function() return addr + 1 end,
+        get_BlendShapeChannelNum = function() return count or #names end,
+        get_BlendShapeChannelWeightCount = function() return count or #names end,
         getBlendShapeChannelName = function(_, i) return names[i + 1] end,
         setBlendShapeChannelWeightParam = function(_, i, v) weights[i] = v end,
         getMesh = function()
-            return {call = function() return "Art/Model/Character/" .. mesh_name .. ".mesh" end}
+            resource_address = resource_address + 1
+            local holder_addr = resource_address
+            return {
+                call = function() return "Art/Model/Character/" .. resource_name .. ".mesh" end,
+                get_address = function() return holder_addr end,
+            }
         end,
     }, {__index = ARMOR._mesh})
-    local root, face = setmetatable({_name = root_name}, {__index = ROOT}),
-        setmetatable({_name = face_name, _mesh = mesh, _joints = ROOT:call("get_Child")._joints}, {__index = ARMOR})
-    root.get_Child = function() return face end
+    local node = setmetatable({_name = name, _mesh = mesh}, {__index = ARMOR})
+    node.get_address = function() return addr end
+    node.get_Child = function() return nil end
+    node.get_Next = function() return nil end
+    return node, weights
+end
+
+local function attach(parent, child)
+    local previous = parent:call("get_Child")
+    if previous then
+        while previous:call("get_Next") do previous = previous:call("get_Next") end
+        previous.get_Next = function() return child end
+    else
+        parent.get_Child = function() return child end
+    end
+    child.get_Parent = function() return parent end
+end
+
+local function npc(root_name, face_name, mesh_name, addr, count, signal, z)
+    local root = setmetatable({_name = root_name}, {__index = ROOT})
+    root.get_Child = function() return nil end
     root.get_address = function() return addr end
-    face.get_address = function() return addr + 1 end
-    face.get_Parent = function() return root end
-    face.get_Next = function() return nil end
+    local face, weights = mesh_part(face_name, mesh_name, addr + 0x10, count)
+    face._joints = setmetatable({
+        [string.format("fcParam_%03d", signal)] = {get_LocalPosition = function() return {x = 0, y = 0, z = z} end},
+    }, {__index = ROOT:call("get_Child")._joints})
+    attach(root, face)
     return root, face, weights
 end
 
-local nata, nf, nw = npc("NPC101_00_004", "ch00_507_0001", "ch00_507_0001", 0x7100)
-local alma, af, aw = npc("NPC102_00_001", "ch00_500_0001", "ch00_500_0000", 0x8100)
+local nata, nf = npc("NPC101_00_004", "ch00_507_0001", "ch00_507_0001", 0x7100, 0, 1, .002)
+local alma, af, aw = npc("NPC102_00_001", "ch00_500_0001", "ch00_500_0000", 0x8100, nil, 2, .006)
+local coat, nw = mesh_part("ch04_006_0001", "ch04_006_0001", 0x7200)
+local hair, hw = mesh_part("Hair", "ch01_507_0000", 0x7300)
+local shared, sw = mesh_part("ch03_012_0012", "ch03_012_0012", 0x7400)
+attach(nata, coat)
+attach(nf, hair)
+attach(nata, shared)
 local loaded = {[2] = nata, [8] = alma}
 local singleton = sdk.get_managed_singleton
 sdk.get_managed_singleton = function(name)
@@ -38,11 +70,11 @@ sdk.get_managed_singleton = function(name)
     end}
 end
 
-local function configure(actor, expression, sculpt)
+local function configure(actor, signal, sculpt)
     local dir = "ShapeKeySystem/mods/"
     json.dump_file(dir .. "profiles/" .. actor .. ".json", {
         schema = "sks.profile/1", id = actor, name = actor,
-        channels = {{name = "JawOpen", const = expression}},
+        channels = {{name = "JawOpen", p = signal}},
     })
     json.dump_file(dir .. actor .. "/sculpt/preset.json", {
         schema = "sks.sculpt/1", name = "preset", values = {FaceSize = sculpt},
@@ -51,8 +83,8 @@ local function configure(actor, expression, sculpt)
         schema = "sks.binding/1", profile = actor, sculpt = "preset",
     })
 end
-configure("nata", 0.2, 0.35)
-configure("alma", 0.6, 0.75)
+configure("nata", 1, 0.35)
+configure("alma", 2, 0.75)
 
 dofile(ENTRY)
 local SKS = require("ShapeKeySystem_Core.API")
@@ -67,7 +99,9 @@ end
 ticks(180)
 assert(#api.actors() == 3 and SKS.state.actors.selected == "hunter")
 assert(api.actor_of(nata) == "nata" and api.actor_of(af) == "alma" and api.actor_of(nf) == "nata")
-assert(applied(nw, .2, .35) and applied(aw, .6, .75), "both background NPCs load their own profile and sculpt")
+assert(applied(nw, .2, .35) and applied(aw, .6, .75), "clothes follow the NPC face signal without face shape keys")
+assert(applied(hw, .2, .35) and applied(sw, .2, .35), "nested hair and shared armour use the NPC binding")
+assert(api.actor_of("nata_ch03_012_0012") == "nata" and api.actor_of("ch03_012_0012") == "hunter")
 assert(SKS.call("select_actor", {id = "alma"}))
 ticks(120)
 assert(SKS.state.scene.parts[1].id == "ch00_500_0000", "the part ID comes from the loaded mesh")
@@ -83,13 +117,21 @@ assert(applied(aw, .6, .75), "the background NPC resumes its bound setup")
 assert(SKS.call("select_actor", {id = "nata"}))
 ticks(120)
 assert(SKS.state.expression.profile.id == "nata" and SKS.state.sculpt.preset.folder == "nata")
+local parts = {}
+for _, part in ipairs(SKS.state.scene.parts) do parts[part.id] = true end
+assert(parts.nata_ch04_006_0001 and parts.nata_ch01_507_0000 and parts.nata_ch03_012_0012)
+assert(not parts.ch00_507_0001 and not parts.ch03_012_0012, "empty face and hunter copy stay out of the NPC parts")
+local replacement, rw = mesh_part("ch04_006_0001", "ch04_006_0001", 0x7500)
+coat._mesh = replacement._mesh
+ticks(120)
+assert(applied(rw, .2, .35), "a mesh rebuilt under the same transform is rebound")
 loaded[2] = nil
 ticks(150)
 assert(SKS.state.actors.selected == "hunter")
 loaded[2] = nata
 ticks(150)
-assert(SKS.state.actors.selected == "nata" and applied(nw, .2, .35), "the selected NPC is restored when it reappears")
-local _, cutscene_face, cw = npc("DetachedTimelineActor", "FaceCopy", "ch00_507_0000", 0x9100)
+assert(SKS.state.actors.selected == "nata" and applied(rw, .2, .35), "the selected NPC is restored when it reappears")
+local _, cutscene_face, cw = npc("DetachedTimelineActor", "FaceCopy", "ch00_507_0000", 0x9100, nil, 1, .002)
 local scene_call = SCENE.call
 SCENE.call = function(self, method, ty)
     if ty ~= "via.motion.Motion" or not DEMO.busy then return scene_call(self, method, ty) end

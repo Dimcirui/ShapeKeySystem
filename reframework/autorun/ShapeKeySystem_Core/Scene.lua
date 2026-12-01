@@ -164,7 +164,7 @@ local function read_parts(parent, known, face)
                         matches = setmetatable({}, {__mode = "k"})}
                     if stamp then channel_cache[mesh] = entry end
                 end
-                local id = A.part_id and A.part_id(child) or cname
+                local id = A.part_id and A.part_id(child, parent, face, mesh) or cname
                 parts[#parts + 1] = {id = id, mesh = mesh, names = entry.names, n = n,
                     fingerprint = entry.fingerprint, layout = entry.layout, has_writable = entry.has_writable,
                     metadata = A.cache_channels and entry or nil}
