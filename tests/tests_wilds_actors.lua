@@ -142,4 +142,11 @@ loaded[2] = nil
 DEMO.busy = true
 ticks(120)
 assert(SKS.state.actors.selected == "nata" and applied(cw, .2, .35), "the renamed timeline face uses Nata's binding")
+DEMO.busy = false
+loaded[2] = nata
+nf._joints = {}
+ticks(150)
+assert(SKS.state.actors.selected == "nata" and #SKS.state.scene.parts > 0)
+assert(applied(rw, 0, .35), "an NPC face without signal joints still loads its clothing sculpt")
+assert(SKS.state.scene.rigs[1].reads == 0, "the stripped face has no expression inputs")
 print("WILDS ACTORS PASS")

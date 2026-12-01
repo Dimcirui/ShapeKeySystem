@@ -104,8 +104,6 @@ function A.primary_ready()
     return ok
 end
 
-function A.is_face(tr) return jbn(tr, "fcParam_001") ~= nil end
-
 local NPCS = {
     { id = 1, name = "NPC101_00_003", actor = "nata" },
     { id = 2, name = "NPC101_00_004", actor = "nata" },
@@ -155,6 +153,12 @@ local function npc_actor(face)
     if actor_scene_kind == "playing" or npc_face_name(go_name(face)) then
         return NPC_MESH[mesh_part(mesh_of(face))]
     end
+end
+
+-- 已由 NPC 角色发现选中的脸可以只作定位节点。即使 Mod 去掉信号骨，服装仍能做捏脸。
+function A.is_face(tr, actor_face)
+    if jbn(tr, "fcParam_001") then return true end
+    return actor_face and npc_actor(tr) ~= nil
 end
 
 function A.actor_of(face) return npc_actor(face) or "hunter" end
@@ -212,7 +216,7 @@ function A.additional_faces(cutscene_drive)
             local root = obj and obj:call("get_Transform")
             local child = root and root:call("get_Child")
             while child do
-                if (npc_face_name(go_name(child)) or A.face_rank(child) > 0) and A.is_face(child) then
+                if (npc_face_name(go_name(child)) or A.face_rank(child) > 0) and A.is_face(child, true) then
                     faces[#faces + 1] = child
                     break
                 end
@@ -497,10 +501,11 @@ end
 function A.bind(face, keys)
     M_LPOS = M_LPOS or sdk.find_type_definition("via.Joint"):get_method("get_LocalPosition")
     M_LROT = M_LROT or sdk.find_type_definition("via.Joint"):get_method("get_LocalRotation")
-    local out = {}
+    local out, missing = {}, {}
     for _, n in ipairs(keys) do
         local j = n <= 200 and jbn(face, string.format("fcParam_%03d", n))
-        if j then out[#out + 1] = n; out[#out + 1] = j end
+        if j then out[#out + 1] = n; out[#out + 1] = j
+        else missing[n] = true end
     end
     -- the fcParam joints' addresses, for one ShapeKeySystem_Native.dll call per read
     local addresses = {}
@@ -512,10 +517,14 @@ function A.bind(face, keys)
     out.addresses = addresses
     out.bones = bind_bones(face, keys)
     out.signals = BoneReads.bind(face, keys, bone_sigs, jbn)
+    for _, signal in ipairs(out.signals and out.signals.list or {}) do missing[signal.key] = nil end
+    out.missing = next(missing) and missing or nil
     return out, #out // 2 + (out.signals and #out.signals.list or 0)
 end
 
 function A.read(handle, P, inv_full)
+    -- Core 会复用采样表。缺失的骨骼不能沿用上一个角色的权重。
+    if handle.missing then for key in pairs(handle.missing) do P[key] = nil end end
     local native = rawget(_G, "sks_native")
     local flat = handle.addresses and #handle.addresses > 0 and type(native) == "table"
         and type(native.joint_positions) == "function" and select(2, pcall(native.joint_positions, handle.addresses))

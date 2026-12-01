@@ -83,13 +83,13 @@ end
 local function find_faces(root, scene_search)
     local A = S.adapter
     local faces, seen = {}, {}
-    local function add(tr, filter)
-        if tr and not seen[tr] and A.is_face(tr) and (not filter or filter(tr)) then
+    local function add(tr, filter, actor_face)
+        if tr and not seen[tr] and A.is_face(tr, actor_face) and (not filter or filter(tr)) then
             seen[tr] = true; faces[#faces + 1] = tr
         end
     end
     if S.override then
-        for _, face in ipairs(S.override.faces) do add(face) end
+        for _, face in ipairs(S.override.faces) do add(face, nil, true) end
         return faces
     end
     if root and A.faces then
