@@ -105,7 +105,7 @@ end
 
 -- The character's sculpt config: the one another plugin picked (M.selection), else the binding's.
 -- Its key groups come with the options in effect (the picked ones over the saved ones).
-local function sculpt_preset(binding, parts, sel)
+local function sculpt_preset(binding, parts, sel, manual)
     local data = binding and binding.data or {}
     local preset
     if sel and sel.sculpt then
@@ -113,7 +113,7 @@ local function sculpt_preset(binding, parts, sel)
         local folder = sel.folder or (binding and binding.folder) or (primary and Presets.folder_of(primary.id))
         preset = Presets.find_sculpt(sel.sculpt, folder, nil, sel.folder == nil)
     end
-    preset = preset or Presets.find_sculpt(data.sculpt, binding and binding.folder)
+    preset = preset or manual or Presets.find_sculpt(data.sculpt, binding and binding.folder)
     local groups = U.copy(preset and preset.key_groups or {})
     for ref, option in pairs(sel and sel.groups or {}) do
         local g, i = Sculpt.resolve_option(groups, ref, option)
@@ -179,15 +179,16 @@ end
 
 local function build(raw, options, old)
     local binding, bindings, warnings = binding_of(raw.parts)
+    local actor = adapter.actor_of and adapter.actor_of(raw.face) or nil
+    local sel, manual_sculpt
+    if actor and M.selection then sel, manual_sculpt = M.selection(actor, raw.parts, binding) end
     -- An unbound background actor matches its own mesh, just like the edited character.
-    local id = binding and binding.data.profile or automatic_profile(raw, options.profile)
+    local id = sel and sel.profile or binding and binding.data.profile or automatic_profile(raw, options.profile)
     local resolved, _, message = Profile.resolve(id)
     if not resolved then error(L.f("实例 Profile %s：%s", tostring(id), L.tr(tostring(message))), 0) end
     local program, _, why = Profile.compile(resolved, {})
     if not program then error(why, 0) end
     local e, eyes, gains = tuning(program, binding, options)
-    local actor = adapter.actor_of and adapter.actor_of(raw.face) or nil
-    local sel = actor and M.selection and M.selection(actor) or nil
     local token = raw.psig .. U.signature({profile = id, binding = binding and binding.data,
         bindings = bindings, expression = e, eyes = eyes, sel = sel}) .. tostring(Profile.registry) .. tostring(Presets.sculpt_list)
     if old and old.token == token then return old end
@@ -198,7 +199,7 @@ local function build(raw, options, old)
     local index = Names.build_index(program.names, resolved.aliases, resolved.channels)
     raw.index, raw.driven = index, {}
     raw.actor = actor
-    local preset, groups = sculpt_preset(binding, raw.parts, sel)
+    local preset, groups = sculpt_preset(binding, raw.parts, sel, manual_sculpt)
     raw.key_groups = groups
     raw.folder = binding and binding.folder
     if not raw.folder then

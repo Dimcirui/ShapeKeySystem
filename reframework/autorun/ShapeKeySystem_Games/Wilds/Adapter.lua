@@ -24,6 +24,7 @@ local A = {
     name = "Monster Hunter Wilds",
     -- ShapeKeySystem_Native.dll writes each mesh's queued weights in one call
     native_write = true,
+    instance_auto_profile = true, skip_empty_actors = true,
     conditions = Cond,
     input = Input,
     playback = Playback,
@@ -65,7 +66,8 @@ local A = {
     native_export = Recorder.export,
 }
 
-local M_JBN, M_DEMO_BUSY, M_DEMO_LOAD, M_CURRENT_STAGE
+local M_JBN, M_MESH_TYPE, M_DEMO_BUSY, M_DEMO_LOAD, M_CURRENT_STAGE
+local actor_scene_kind
 
 -- looked up on first use, so Scene lookups also work without A.init (toys/SKS_Mocap)
 local function jbn(tr, name)
@@ -102,7 +104,167 @@ function A.primary_ready()
     return ok
 end
 
-function A.is_face(tr) return jbn(tr, "fcParam_001") ~= nil end
+local NPCS = {
+    { id = 1, name = "NPC101_00_003", actor = "nata" },
+    { id = 2, name = "NPC101_00_004", actor = "nata" },
+    { id = 8, name = "NPC102_00_001", actor = "alma" },
+    { id = 13, name = "NPC102_00_906", actor = "alma" },
+    { id = 10, name = "NPC102_00_010", actor = "gemma" },
+    { id = 0, name = "NPC101_00_002", actor = "erik" },
+}
+local NPC_BY_ROOT, NPC_ACTOR = {}, {}
+local npc_roots = setmetatable({}, { __mode = "k" })
+for _, npc in ipairs(NPCS) do
+    NPC_BY_ROOT[npc.name] = npc.actor
+    NPC_ACTOR[npc.actor] = true
+end
+local NPC_MESH = {
+    ch00_507_0000 = "nata", ch00_507_0001 = "nata",
+    ch00_500_0000 = "alma", ch00_500_0004 = "alma",
+    ch00_505_0000 = "gemma",
+    ch00_510_0000 = "erik", ch00_510_0004 = "erik",
+}
+local NPC_FACE_GROUP = {}
+for part in pairs(NPC_MESH) do NPC_FACE_GROUP[part:match("^ch00_(%d%d%d)_")] = true end
+local ACTOR_NAMES = { hunter = "猎人", nata = "纳塔", alma = "阿尔玛", gemma = "杰玛", erik = "艾瑞克" }
+A.actor_ids = { "hunter", "nata", "alma", "gemma", "erik" }
+A.legacy_actor_id = "hunter"
+
+function A.actor_name(id)
+    local name = ACTOR_NAMES[id]
+    return name and L.tr(name)
+end
+
+local function npc_face_name(name)
+    return NPC_FACE_GROUP[name:match("^ch00_(%d%d%d)_%d%d%d%d$")] == true
+end
+
+local function mesh_of(node)
+    M_MESH_TYPE = M_MESH_TYPE or sdk.typeof("via.render.Mesh")
+    return node:call("get_GameObject"):call("getComponent(System.Type)", M_MESH_TYPE)
+end
+
+local function mesh_path(mesh)
+    local resource = mesh and mesh:call("getMesh")
+    return resource and resource:call("get_ResourcePath")
+end
+
+local function mesh_part(mesh)
+    local path = mesh_path(mesh)
+    return path and path:lower():match("([%w_]+)%.mesh")
+end
+
+-- 普通场景按 NPC 根节点认人。过场的对象名会变，以实际脸部资源路径兜底。
+local function npc_actor(face)
+    local parent = face:call("get_Parent")
+    local actor = parent and NPC_BY_ROOT[go_name(parent)]
+    if actor then return actor end
+    if actor_scene_kind == "playing" or npc_face_name(go_name(face)) then
+        return NPC_MESH[mesh_part(mesh_of(face))]
+    end
+end
+
+-- 已由 NPC 角色发现选中的脸可以只作定位节点。即使 Mod 去掉信号骨，服装仍能做捏脸。
+function A.is_face(tr, actor_face)
+    if jbn(tr, "fcParam_001") then return true end
+    return actor_face and npc_actor(tr) ~= nil
+end
+
+function A.actor_of(face) return npc_actor(face) or "hunter" end
+
+-- 身体、服装和头发可能与猎人或另一个 NPC 共用资源。部件 ID 保留所属角色。
+local function npc_model(part)
+    local actor, slot = part:match("^([a-z]+)_(.+)$")
+    if NPC_ACTOR[actor] then return actor, slot end
+    actor = NPC_MESH[part] or (NPC_ACTOR[part] and part)
+    if actor then return actor, "face" end
+end
+
+function A.actor_of_part(part)
+    if type(part) ~= "string" then return nil end
+    local base = part:lower():match("([%w_]+)%.mesh") or part
+    return npc_model(base) or ((base == "hunter" or A.is_part(base)) and "hunter" or nil)
+end
+
+function A.faces(root)
+    local faces, child = {}, root:call("get_Child")
+    while child do
+        if A.face_rank(child) > 0 then faces[#faces + 1] = child end
+        child = child:call("get_Next")
+    end
+    return faces
+end
+
+function A.face_root(face)
+    local root = face:call("get_Parent")
+    local actor = root and npc_actor(face)
+    if actor then npc_roots[root] = { actor = actor, face = face:get_address() } end
+    return root
+end
+
+-- 猎人面板保留原有全场景搜索，已识别的 NPC 由独立实例接管。
+function A.primary_scene_face(face) return not npc_actor(face) end
+
+-- 只在刷新角色列表时从游戏取引用。场景扫描和生命周期释放由 Core 管理。
+function A.additional_faces(cutscene_drive)
+    local faces = {}
+    if actor_scene_kind == "playing" and cutscene_drive then
+        local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"),
+            sdk.find_type_definition("via.SceneManager"), "get_CurrentScene")
+        local motion = scene:call("findComponents(System.Type)", sdk.typeof("via.motion.Motion"))
+        for i = 0, motion:call("get_Length") - 1 do
+            local comp = motion:call("GetValue(System.Int32)", i)
+            local face = comp and comp:call("get_GameObject"):call("get_Transform")
+            if face and A.is_face(face) and npc_actor(face) then faces[#faces + 1] = face end
+        end
+    elseif actor_scene_kind == "stable" then
+        local mgr = sdk.get_managed_singleton("app.NpcManager")
+        for _, npc in ipairs(NPCS) do
+            local info = mgr and mgr:call("findNpcInfo_NpcId(System.Int32)", npc.id)
+            local obj = info and info:call("get_CharacterValid") and info:call("get_Object")
+            local root = obj and obj:call("get_Transform")
+            local child = root and root:call("get_Child")
+            while child do
+                if (npc_face_name(go_name(child)) or A.face_rank(child) > 0) and A.is_face(child, true) then
+                    faces[#faces + 1] = child
+                    break
+                end
+                child = child:call("get_Next")
+            end
+        end
+    end
+    return faces
+end
+
+function A.instances_ready(cutscene_drive)
+    return actor_scene_kind == "stable" or (actor_scene_kind == "playing" and cutscene_drive == true)
+end
+
+local function visit_parts(node, visit)
+    visit(node)
+    local child = node:call("get_Child")
+    while child do
+        visit_parts(child, visit)
+        child = child:call("get_Next")
+    end
+end
+
+-- 脸仍是表情信号源。写入目标包括角色树里的网格，由 Scene 筛掉没有形态键的部件。
+function A.parts(root)
+    if not npc_roots[root] then return end
+    local parts = {}
+    visit_parts(root, function(node) parts[#parts + 1] = node end)
+    return parts
+end
+
+function A.part_id(part, root, face, mesh)
+    local name = go_name(part)
+    local owner = npc_roots[root]
+    if not owner then return name end
+    local actor, resource = owner.actor, mesh_part(mesh)
+    if part == face then return NPC_MESH[resource] == actor and resource or actor end
+    return actor .. "_" .. (resource or name)
+end
 
 -- a cutscene actor carries several transforms with fcParam joints; the Player_Face* child wins
 function A.face_rank(tr) return go_name(tr):find("Player_Face", 1, true) == 1 and 1 or 0 end
@@ -117,11 +279,18 @@ function A.is_part(name) return (name:find("ch02", 1, true) or name:find("ch03",
 local sig_cache = {}
 local SIG_FULL_EVERY = 6
 function A.signature(root)
+    local owner = npc_roots[root]
     local ok, root_addr, key = pcall(function()
-        local addrs, c = {}, root:call("get_Child")
-        while c do
-            addrs[#addrs + 1] = c:get_address()
-            c = c:call("get_Next")
+        local addrs = {}
+        if owner then
+            addrs[1] = owner.face
+            visit_parts(root, function(node) addrs[#addrs + 1] = node:get_address() end)
+        else
+            local child = root:call("get_Child")
+            while child do
+                addrs[#addrs + 1] = child:get_address()
+                child = child:call("get_Next")
+            end
         end
         return root:get_address(), table.concat(addrs, ",")
     end)
@@ -131,11 +300,30 @@ function A.signature(root)
         e.reuse = e.reuse + 1
         return e.sig
     end
-    local parts, c = {}, root:call("get_Child")
-    while c do
-        local name = go_name(c)
-        if name:find("Player_Face", 1, true) == 1 or A.is_part(name) then parts[#parts + 1] = name end
-        c = c:call("get_Next")
+    local parts = {}
+    if owner then
+        -- 保留信号骨所在的脸和实际可驱动的网格。无形态键的特效挂点不会重建实例。
+        visit_parts(root, function(node)
+            local addr = node:get_address()
+            if addr == owner.face then parts[#parts + 1] = "face@" .. tostring(addr) end
+            local mesh = mesh_of(node)
+            local count = mesh and mesh:call("get_BlendShapeChannelNum")
+            if count and count > 0 then
+                -- getMesh 每次都可能新建资源包装对象。比较资源路径，不比较包装对象的地址。
+                parts[#parts + 1] = table.concat({ addr, mesh:get_address(), count, mesh_path(mesh) or "" }, ":")
+            end
+        end)
+    else
+        local child = root:call("get_Child")
+        while child do
+            local name = go_name(child)
+            if npc_face_name(name) then
+                parts[#parts + 1] = name .. "@" .. tostring(child:get_address())
+            elseif name:find("Player_Face", 1, true) == 1 or A.is_part(name) then
+                parts[#parts + 1] = name
+            end
+            child = child:call("get_Next")
+        end
     end
     local sig = table.concat(parts, "|")
     if not e and next(sig_cache) ~= nil then
@@ -322,10 +510,11 @@ end
 function A.bind(face, keys)
     M_LPOS = M_LPOS or sdk.find_type_definition("via.Joint"):get_method("get_LocalPosition")
     M_LROT = M_LROT or sdk.find_type_definition("via.Joint"):get_method("get_LocalRotation")
-    local out = {}
+    local out, missing = {}, {}
     for _, n in ipairs(keys) do
         local j = n <= 200 and jbn(face, string.format("fcParam_%03d", n))
-        if j then out[#out + 1] = n; out[#out + 1] = j end
+        if j then out[#out + 1] = n; out[#out + 1] = j
+        else missing[n] = true end
     end
     -- the fcParam joints' addresses, for one ShapeKeySystem_Native.dll call per read
     local addresses = {}
@@ -337,10 +526,14 @@ function A.bind(face, keys)
     out.addresses = addresses
     out.bones = bind_bones(face, keys)
     out.signals = BoneReads.bind(face, keys, bone_sigs, jbn)
+    for _, signal in ipairs(out.signals and out.signals.list or {}) do missing[signal.key] = nil end
+    out.missing = next(missing) and missing or nil
     return out, #out // 2 + (out.signals and #out.signals.list or 0)
 end
 
 function A.read(handle, P, inv_full)
+    -- Core 会复用采样表。缺失的骨骼不能沿用上一个角色的权重。
+    if handle.missing then for key in pairs(handle.missing) do P[key] = nil end end
     local native = rawget(_G, "sks_native")
     local flat = handle.addresses and #handle.addresses > 0 and type(native) == "table"
         and type(native.joint_positions) == "function" and select(2, pcall(native.joint_positions, handle.addresses))
@@ -369,17 +562,20 @@ end
 
 A.model_names = "armor_names.json"   -- in builtin/mhwilds/
 -- the last digit of a part id (Arm, Body, Helmet, Leg, Waist)
-A.slot_names = { ["1"] = "腕部", ["2"] = "躯干", ["3"] = "头部", ["4"] = "腿部", ["5"] = "腰部" }
+A.slot_names = { ["1"] = "腕部", ["2"] = "躯干", ["3"] = "头部", ["4"] = "腿部", ["5"] = "腰部", face = "头部" }
 
 -- ch03_012_0014 -> "ch03_012_001", "4"; the representative is the slot-2 part of the model
 function A.model_of(part)
     if type(part) ~= "string" then return nil end
+    local actor, slot = npc_model(part)
+    if actor then return actor, slot end
     local model, slot = part:match("^(ch%d+_%d+_%d+)(%d)$")
     return model, slot
 end
 
 function A.representative_of(part)
     local model = A.model_of(part)
+    if NPC_ACTOR[model] then return model end
     return model and (model .. "2") or nil
 end
 
@@ -406,10 +602,12 @@ function A.gate(frame)
     dm = nil
     if busy or load then
         setup = false
+        actor_scene_kind = load and "load" or "playing"
         if load then return false, "cutscene loading", "load" end
         return false, "cutscene playing", "playing"
     end
     if setup or frame % 10 == 0 then setup = A.primary_ready() end
+    actor_scene_kind = setup and "stable" or "setup"
     if not setup then return false, "player not set up", "setup" end
     return true, nil, nil, frame % 5 == 0 and current_stage() or nil
 end

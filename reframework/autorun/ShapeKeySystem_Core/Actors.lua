@@ -37,7 +37,7 @@ end
 
 -- Collects the characters again. name_of(id) gives the display name. Returns true when the
 -- edited character or its set of faces changed (the primary scan has to run again).
-function M.refresh(name_of)
+function M.refresh(name_of, cutscene_drive)
     if not M.enabled() then return false end
     local before = M.signature()
     local g, order = {}, {}
@@ -58,15 +58,15 @@ function M.refresh(name_of)
     if root and adapter.faces then
         for _, f in ipairs(adapter.faces(root)) do if adapter.is_face(f) then add(f, true) end end
     end
-    local ok, extra = pcall(adapter.additional_faces)
+    local ok, extra = pcall(adapter.additional_faces, cutscene_drive)
     for _, f in ipairs(ok and extra or {}) do add(f, false) end
     groups = g
     local player = ""
     for _, id in ipairs(order) do if g[id].player then player = id; break end end
-    M.player = player
+    M.player = g[player] and player or adapter.legacy_actor_id or ""
     if M.wanted and g[M.wanted] then M.selected = M.wanted
     elseif g[player] then M.selected = player
-    else M.selected = order[1] or "" end
+    else M.selected = adapter.legacy_actor_id or order[1] or "" end
     local list = {}
     for _, id in ipairs(order) do
         list[#list + 1] = { id = id, name = name_of and name_of(id) or id, player = g[id].player, copies = #g[id].faces }
@@ -93,7 +93,7 @@ end
 -- The primary scan's root and faces for the edited character, or nil (the adapter's own player).
 function M.override()
     local e = groups[M.selected]
-    if not e or #e.faces == 0 then return nil end
+    if not e or #e.faces == 0 or e.player and adapter.primary_scene_face then return nil end
     local root
     if e.player then root = adapter.primary_root()
     else root = adapter.face_root and adapter.face_root(e.faces[1], nil) or e.faces[1]:call("get_Parent") end

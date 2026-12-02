@@ -591,13 +591,13 @@ end
 -- (Wilds: armor_names.json, generated from Modding-Toolkit's mhws_armor_sets.json); nil when unknown
 local armor_names = nil
 local function armor_name(model)
+    local A = SKS.adapter
     if armor_names == nil then
-        local A = SKS.adapter
         local d = A.id and A.model_names and U.load_json(U.path("builtin", A.id, A.model_names))
         armor_names = d and type(d.models) == "table" and d.models or false
     end
     local e = armor_names and model and armor_names[model]
-    return e and (I18n.lang == "en" and e.en or e.zh or e.en) or nil
+    return e and (I18n.lang == "en" and e.en or e.zh or e.en) or (A.actor_name and A.actor_name(model))
 end
 
 -- "ch03_032_5012" -> "护锁刃龙 α/β", "躯干" (A.slot_names; the slot number without one); nil when
@@ -931,6 +931,32 @@ local function edited_actor()
     return Actors.enabled() and Actors.selected or ""
 end
 
+-- 荒野的手选配置记录当前角色和建模。运行中的选择独立于磁盘绑定。
+function C.actor_choice(actor, parts, create)
+    if SKS.adapter.id ~= "mhwilds" or actor == "" then return nil end
+    local part = Presets.primary_part(parts)
+    if not part then return nil end
+    local model = Presets.folder_of(part.id)
+    local choice = C.actor_choices[actor]
+    if not choice or choice.model ~= model then
+        if not create then return nil end
+        choice = { model = model }
+        C.actor_choices[actor] = choice
+    end
+    return choice
+end
+
+function C.picked_profile(choice, binding, outfit)
+    if not choice or choice.profile_outfit ~= outfit or (binding and choice.profile_hit ~= binding.hit) then return nil end
+    return Profile.registry[choice.profile] and choice.profile
+end
+
+function C.picked_sculpt(choice)
+    local pick = choice and choice.sculpt
+    local preset = pick and Presets.find_sculpt(pick.id, pick.folder)
+    return preset and preset.folder == pick.folder and preset or nil
+end
+
 local function primary_folder()
     local b = C.binding
     if b and b.folder then return b.folder end
@@ -948,9 +974,9 @@ end
 -- chain names (defaults); fill: for a part of another model, the preset its own mod names, which
 -- supplies defaults only for keys neither of the others names.
 -- Names are looked up in the binding's model folder first, then among the general presets.
-local function sculpt_presets_of(part_id)
+local function sculpt_presets_of(part_id, manual)
     local r = C.binding
-    local active = selected_preset(selections[C.sel_actor or ""])
+    local active = selected_preset(selections[C.sel_actor or ""]) or manual
         or r and r.data and r.data.sculpt and Presets.find_sculpt(r.data.sculpt, r.folder) or nil
     local primary = r and r.part or part_id
     local mod = mods_sculpt_of(primary)
@@ -1071,7 +1097,8 @@ local function rebuild_sculpt()
         local s = selections[actor]
         if s then s.sculpt_pending, s.groups_dirty, s.groups_ref = s.sculpt ~= nil, true, nil end
     end
-    Sculpt.rebuild(C.instances or C.parts, owned, sculpt_presets_of)
+    local manual = C.picked_sculpt(C.actor_choice(actor, C.parts))
+    Sculpt.rebuild(C.instances or C.parts, owned, function(part_id) return sculpt_presets_of(part_id, manual) end)
     link_base_keys()
     C.update_touch_map()
     -- the preset shown as "current": the one loaded by hand (until the worn parts change), else
@@ -1083,7 +1110,7 @@ local function rebuild_sculpt()
     local parts_changed = ids_sig ~= C.sculpt_parts_sig
     if parts_changed then C.sculpt_parts_sig, C.sculpt_preset_manual = ids_sig, false end
     if not C.sculpt_preset_manual then
-        C.sculpt_preset = selected_preset(selections[actor])
+        C.sculpt_preset = selected_preset(selections[actor]) or manual
             or b and b.data and b.data.sculpt and Presets.find_sculpt(b.data.sculpt, b.folder) or nil
     end
     apply_selection(parts_changed)
@@ -1141,11 +1168,15 @@ local function recompile(edits)
 end
 
 -- ---------------------------------------------------------------- scan
-local function update_coverage(parts)
+function C.outfit_key(parts)
     local fps = {}
     for _, p in ipairs(parts) do fps[#fps + 1] = p.id .. ":" .. p.fingerprint end
     table.sort(fps)
-    C.outfit = table.concat(fps, "|")
+    return table.concat(fps, "|")
+end
+
+local function update_coverage(parts)
+    C.outfit = C.outfit_key(parts)
     local key = C.outfit .. "#" .. (C.prog and C.prog.id or "")
     if key == C.cov_key then return end
     C.cov_key = key
@@ -1195,7 +1226,20 @@ end
 
 -- a profile picked by hand; `outfit` keeps automatic matching off while those parts stay worn
 local function mark_manual(id)
-    C.profile_manual = { id = id, hit = C.binding and C.binding.hit or nil, outfit = C.outfit }
+    -- NPC 的试用配置随编辑对象走，只有写入绑定后才成为该 NPC 的默认配置。
+    local actor = edited_actor()
+    local choice = C.actor_choice(actor, C.parts, true)
+    if choice then
+        choice.profile, choice.profile_hit = id, C.binding and C.binding.hit or nil
+        choice.profile_outfit = C.outfit
+        C.profile_manual, C.profile_override = nil, true
+        if actor == "hunter" then cfg.profile = id; save_soon() end
+        ActorInstances.refresh_soon()
+        return
+    end
+    actor = SKS.adapter.primary_scene_face and Scene.override and actor or nil
+    C.profile_manual = { id = id, hit = C.binding and C.binding.hit or nil, outfit = C.outfit, actor = actor }
+    if actor then C.profile_override = true else cfg.profile = id; save_soon() end
 end
 
 -- hash -> name for engines that only keep channel-name hashes: every name SKS knows (ARKit, the
@@ -1234,7 +1278,9 @@ local function scan_full()
     local scan_start = timer()
     if not C.prog then return end
     local scan_copies = C.preview_open or C.menu or C.cs_scene_search
-    local res = Scene.scan({ index = C.index, scene_search = scan_copies or cfg.scene_search_always, min_hits = 3,
+    -- NPC 的脸可以只有一个映射通道。猎人的全场景扫描仍要求三项匹配。
+    local min_hits = Scene.override and SKS.adapter.primary_scene_face and 1 or 3
+    local res = Scene.scan({ index = C.index, scene_search = scan_copies or cfg.scene_search_always, min_hits = min_hits,
                              known = (not Writer.M_CNAME or SKS.adapter.hash_names) and known_names() or nil })
     if cfg.enabled and SKS.adapter.prepare_parts then SKS.adapter.prepare_parts(res.instances or res.parts) end
     -- 扫描分段：查找部件 / 记录部件路径 / 场景其余部分；状态重建在函数末尾记录
@@ -1291,11 +1337,16 @@ local function scan_full()
     update_coverage(worn)
     -- a parent preset picks the expression profile while its part is worn
     local b = C.binding
-    local want = b and b.data and b.data.profile
+    local choice = C.actor_choice(edited_actor(), worn)
+    if choice and b and choice.profile_hit ~= b.hit then choice.profile = nil end
+    local manual = C.picked_profile(choice, b, C.outfit)
+    local want = not manual and b and b.data and b.data.profile
     local man = C.profile_manual
     -- other parts / preset. A scan that finds no binding (loading, menus, an equipment rebuild in
     -- progress) keeps the user's choice: only a different binding replaces it.
-    if man and b and man.hit ~= b.hit then C.profile_manual, man = nil, nil end
+    if man and ((man.actor and man.actor ~= edited_actor()) or (b and man.hit ~= b.hit)) then
+        C.profile_manual, man = nil, nil
+    end
     if man and want and Profile.registry[man.id] then want = nil end                     -- the user's choice stands
     if want and not Profile.registry[want] then
         if C.missing_profile ~= want then
@@ -1308,11 +1359,11 @@ local function scan_full()
     -- without one, an outfit the global profile cannot drive gets the best matching profile, unless
     -- the user picked a profile for these parts. A scan without parts (loading, menus) keeps it.
     local auto
-    if not want and not (man and man.outfit == C.outfit) then
+    if not manual and not want and not (man and man.outfit == C.outfit) then
         auto = auto_profile()
         if not auto and C.outfit == "" and C.auto_profile == C.prog.id then auto = C.auto_profile end
     end
-    local pick = want or auto
+    local pick = manual or want or auto or (man and man.actor and Profile.registry[man.id] and man.id)
     -- 未保存的映射修改优先：换装或绑定不切换配置，提示一次，保存或恢复后下次扫描再切换。
     local switch = (pick and pick ~= C.prog.id) or
         (not pick and C.profile_override and C.prog.id ~= cfg.profile and Profile.registry[cfg.profile])
@@ -1331,7 +1382,8 @@ local function scan_full()
     if pick and pick ~= C.prog.id then
         if apply_profile(pick, false) then
             C.profile_override = true
-            if want then log("profile %s from %s", want, b.hit) else log("profile %s matched automatically", auto) end
+            if want then log("profile %s from %s", want, b.hit)
+            elseif auto then log("profile %s matched automatically", auto) end
             return
         end
     elseif not pick and not state.mapping.dirty and C.profile_override and C.prog.id ~= cfg.profile and Profile.registry[cfg.profile] then
@@ -1638,13 +1690,18 @@ C.mocap_ctx = { resolve = function(name) return C.resolve_slot(name) end, reache
 
 -- Collects the characters again; the edited one's faces become the primary scan
 local function refresh_actors()
-    local changed = Actors.refresh(armor_name)
+    local previous = Scene.override
+    local changed = Actors.refresh(armor_name, cfg.cutscene_drive)
     Scene.override = Actors.override()
     Drivers.current_actor, Drivers.default_actor = Actors.selected, Actors.player
     local a = state.actors
     a.list, a.selected, a.wanted, a.player_id, a.enabled = Actors.list, Actors.selected, Actors.wanted, Actors.player, true
     bump("actors")
-    if changed then request_rescan(1) end
+    if changed then
+        -- 猎人的主扫描由原有场景事件排期，角色列表刷新不能提前结束加载或过场等待。
+        if not SKS.adapter.primary_scene_face or previous or Scene.override then request_rescan(1) end
+        ActorInstances.refresh_soon()
+    end
 end
 
 -- 当前规则配置和驱动器读到的条件 id；条件页打开时返回 nil（全部采样），页面上的实时值才完整。
@@ -1715,6 +1772,7 @@ local function tick()
     C.prev_kind = (not stable) and kind or nil
     local menu = (not stable) and kind == "setup"
     local cutscene = (not stable) and kind == "playing" and cfg.cutscene_drive
+    local actors_ready = true
     if cutscene then
         -- a load finished: a new segment starts, whatever the hooks said before
         if prev_kind == "load" and CS.active then
@@ -1723,7 +1781,8 @@ local function tick()
             drop_rigs("cutscene loaded", nil)
             C.scan_at = {}
         end
-        cutscene_gate(f)
+        local segment_ready = cutscene_gate(f)
+        actors_ready = not SKS.adapter.primary_scene_face or segment_ready
         state.debug.status = "cutscene: " .. CS.status
     elseif CS.active then
         cs_end()
@@ -1735,12 +1794,12 @@ local function tick()
     local face = C.rigs[1] and C.rigs[1].face
     NativeSignals.tick(SKS.adapter, (face or not cutscene) and true or "hold", { face = face })
     lap("recorder")
-    if Actors.enabled() and f >= (C.actors_at or 0) then
+    if actors_ready and Actors.enabled() and f >= (C.actors_at or 0) then
         C.actors_at = f + 60
         refresh_actors()
     end
     local fallback_expression, fallback_eyes = fallback_tuning()
-    ActorInstances.tick(f, { enabled = cfg.enabled, cutscene_drive = cfg.cutscene_drive,
+    ActorInstances.tick(f, { enabled = cfg.enabled and actors_ready, cutscene_drive = cfg.cutscene_drive,
         profile = cfg.profile, expression = fallback_expression, eyes = fallback_eyes,
         expression_enabled = cfg.expression_enabled, expression_interval = cfg.actor_expression_interval,
         inv_full = C.inv_full, clamp = cfg.clamp, epsilon = cfg.write_epsilon, known = known_names() })
@@ -2039,7 +2098,6 @@ function cmds.set_profile(a)
     if state.mapping.dirty and not a.discard then return false, "E_UNSAVED", "映射尚未保存，请先保存或恢复配置" end
     local ok, code, msg = apply_profile(a.id, false)
     if not ok then return false, code, msg end
-    cfg.profile = a.id; save_soon()
     -- a choice made by hand wins over the parent preset's profile while that preset stays in effect
     -- (before, the rescan after apply_profile switched straight back to the preset's profile)
     mark_manual(a.id)
@@ -2380,7 +2438,6 @@ function cmds.create_profile(a)
     build_presets_state()
     local ok, code, msg = apply_profile(id, false)
     if not ok then return false, code, msg end
-    cfg.profile = id; save_soon()
     mark_manual(id)
     notice("info", I18n.f("已新建表情配置：%s", a.name))
     return true, nil, nil, { id = id }
@@ -2415,7 +2472,6 @@ function cmds.save_profile(a)
     build_presets_state()
     local ok, code, msg = apply_profile(id, true)
     if not ok then return false, code, msg end
-    cfg.profile = id; save_soon()
     mark_manual(id)
     notice("info", I18n.f("已保存表情配置：%s", name))
     return true, nil, nil, { id = id }
@@ -2652,6 +2708,14 @@ local function current_folder()
     return part and Presets.folder_of(part.id) or nil
 end
 
+function C.remember_sculpt(preset)
+    local choice = C.actor_choice(edited_actor(), C.parts, true)
+    if not choice or not preset then return false end
+    choice.sculpt = { id = preset.id, folder = preset.folder }
+    ActorInstances.refresh_soon()
+    return true
+end
+
 -- args: name, folder? (a model folder; nil = the current model's, then the general presets)
 -- Loads the preset's values without writing any binding.
 function cmds.load_sculpt(a)
@@ -2664,6 +2728,7 @@ function cmds.load_sculpt(a)
     local s = selections[C.sel_actor or ""]
     drop_selection(nil, s and (s.sculpt == e.name or s.sculpt == e.id))
     apply_selection(false)
+    if C.remember_sculpt(e) then Sculpt.mark_saved() end
     build_sculpt_state()
     notice("info", I18n.f("已加载捏脸配置：%s", e.name))
     return true
@@ -2684,6 +2749,7 @@ function cmds.save_sculpt(a)
     Sculpt.mark_saved()
     C.sculpt_preset = Presets.find_sculpt(a.name, folder, "user")
     C.sculpt_preset_manual = true
+    C.remember_sculpt(C.sculpt_preset)
     -- saved over the picked config: the pick stays and counts as unedited again; saved under
     -- another name: the config pick ends, option picks stay
     local s = selections[C.sel_actor or ""]
@@ -2698,6 +2764,18 @@ local function resolve_profile_arg(v)
     if Profile.registry[v] then return v end
     for _, e in ipairs(Profile.list) do if e.name == v then return e.id end end
     return nil
+end
+
+-- 显式保存或恢复绑定时，该项设置改由绑定提供。
+function C.clear_actor_choice(base, kind)
+    local choice = C.actor_choice(edited_actor(), C.parts)
+    if not choice or choice.model ~= Presets.folder_of(base) then return end
+    if not kind or kind == "expression" then choice.profile = nil end
+    if not kind or kind == "sculpt" then
+        choice.sculpt = nil
+        C.sculpt_preset_manual = false
+    end
+    ActorInstances.refresh_soon()
 end
 
 -- args: part, expression (profile id or name), sculpt (preset name), gains (table, or true =
@@ -2734,6 +2812,7 @@ function cmds.write_binding(a)
     end
     local ok, code, msg, res = Presets.write_binding(base, data)
     if not ok then return false, code, msg end
+    C.clear_actor_choice(base)
     request_rescan(1)
     notice("info", I18n.f("已写入绑定：%s", res.path))
     return true, nil, nil, res
@@ -2770,6 +2849,7 @@ function cmds.bind_config(a)
     end
     local ok, code, msg, res = Presets.write_binding(base, data)
     if not ok then return false, code, msg end
+    if a.kind == "sculpt" or a.kind == "expression" then C.clear_actor_choice(base, a.kind) end
     request_rescan(1)
     build_presets_state()
     notice("info", I18n.f("已绑定到 %s", display))
@@ -2798,6 +2878,7 @@ function cmds.restore_mod_binding(a)
     local base = a.part == "default" and "default" or Presets.binding_base(a.part)
     if not Presets.user_binding_exists(base) then return false, "E_NOT_FOUND", "no user binding for " .. base end
     if not Presets.tombstone_binding(base) then return false, "E_IO", "write failed" end
+    C.clear_actor_choice(base)
     request_rescan(1)
     return true
 end
@@ -2981,11 +3062,16 @@ function SKS.init(adapter)
     Actors.init(adapter)
     if Actors.enabled() then ActorInstances.faces = Actors.instance_faces end
     for k in pairs(selections) do selections[k] = nil end
-    C.sel_actor = nil
-    -- only what picks the config: bookkeeping fields would rebuild the rigs for nothing
-    ActorInstances.selection = function(actor)
+    C.sel_actor, C.actor_choices = nil, {}
+    -- 后台也用同一份手选记录，切走时角色继续按当前配置写入。
+    ActorInstances.selection = function(actor, parts, binding)
         local s = selections[actor]
-        return s and { sculpt = s.sculpt, folder = s.folder, groups = s.groups } or nil
+        local choice = C.actor_choice(actor, parts)
+        if not s and not choice then return nil end
+        local profile = choice and choice.profile and C.picked_profile(choice, binding, C.outfit_key(parts))
+        return { sculpt = s and s.sculpt, folder = s and s.folder, groups = s and s.groups,
+                 profile = profile, manual = choice and choice.sculpt },
+            C.picked_sculpt(choice)
     end
     if adapter.init then
         local ok, why = adapter.init({ release = SKS.on_release, segment = SKS.on_segment, rebuilt = SKS.on_rebuilt,
@@ -3509,6 +3595,7 @@ local function actor_arg(opts)
         return nil, "E_NOT_FOUND", "this game has one character: leave opts.actor out"
     end
     if a == nil then return Actors.selected end
+    if a == "" and SKS.adapter.legacy_actor_id then return SKS.adapter.legacy_actor_id end
     if type(a) ~= "string" or a == "" then return nil, "E_BAD_ARGS", "opts.actor: character id string" end
     if not known_actor(a) then return nil, "E_NOT_FOUND", "unknown character: " .. a end
     return a
@@ -3618,7 +3705,8 @@ function PUB.clear_selection(owner, opts)
                 build_sculpt_state()
             elseif live_actor(actor) and s.mark == Sculpt.edit_mark() then
                 local b = C.binding
-                local e = b and b.data and b.data.sculpt and Presets.find_sculpt(b.data.sculpt, b.folder) or nil
+                local e = C.picked_sculpt(C.actor_choice(actor, C.parts))
+                    or b and b.data and b.data.sculpt and Presets.find_sculpt(b.data.sculpt, b.folder)
                 if e then Sculpt.apply_preset(e) else Sculpt.reset_all() end
                 Sculpt.mark_saved()
                 C.sculpt_preset, C.sculpt_preset_manual = e, false

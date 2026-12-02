@@ -83,13 +83,13 @@ end
 local function find_faces(root, scene_search)
     local A = S.adapter
     local faces, seen = {}, {}
-    local function add(tr)
-        if tr and not seen[tr] and A.is_face(tr) then
+    local function add(tr, filter, actor_face)
+        if tr and not seen[tr] and A.is_face(tr, actor_face) and (not filter or filter(tr)) then
             seen[tr] = true; faces[#faces + 1] = tr
         end
     end
     if S.override then
-        for _, face in ipairs(S.override.faces) do add(face) end
+        for _, face in ipairs(S.override.faces) do add(face, nil, true) end
         return faces
     end
     if root and A.faces then
@@ -101,14 +101,17 @@ local function find_faces(root, scene_search)
             c = c:call("get_Next")
         end
     end
-    if scene_search and not A.faces then
+    if scene_search and (not A.faces or A.primary_scene_face) then
         pcall(function()
             local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"),
                 sdk.find_type_definition("via.SceneManager"), "get_CurrentScene")
             local arr = scene:call("findComponents(System.Type)", W.MOTION_TYPE)
             for i = 0, (arr:call("get_Length") or 0) - 1 do
                 local comp = arr:call("GetValue(System.Int32)", i)
-                if comp then pcall(function() add(comp:call("get_GameObject"):call("get_Transform")) end) end
+                if comp then pcall(function()
+                    local tr = comp:call("get_GameObject"):call("get_Transform")
+                    add(tr, A.primary_scene_face)
+                end) end
             end
         end)
     end
@@ -161,7 +164,7 @@ local function read_parts(parent, known, face)
                         matches = setmetatable({}, {__mode = "k"})}
                     if stamp then channel_cache[mesh] = entry end
                 end
-                local id = A.part_id and A.part_id(child) or cname
+                local id = A.part_id and A.part_id(child, parent, face, mesh) or cname
                 parts[#parts + 1] = {id = id, mesh = mesh, names = entry.names, n = n,
                     fingerprint = entry.fingerprint, layout = entry.layout, has_writable = entry.has_writable,
                     metadata = A.cache_channels and entry or nil}
