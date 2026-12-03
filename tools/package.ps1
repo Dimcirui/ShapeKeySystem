@@ -108,16 +108,23 @@ try {
         } finally { $src.Dispose() }
     }
 
+    # 清单里的文件缺一个就不打包。原生 DLL 是构建产物，新检出的仓库里没有它们。
+    $missing = @()
     $files = @{}
     foreach ($rel in $owned) {
         $found = Get-Files $repo $rel
+        if ($found.Count -eq 0 -and $cleanupOnly -notcontains $rel) { $missing += "reframework\$rel" }
         foreach ($k in $found.Keys) { $files[$k] = $found[$k].FullName }
     }
-    if ($files.Count -eq 0) { throw "no SKS files found under $repo" }
     $nativeFiles = @{}
     foreach ($rel in $ownedNatives) {
         $found = Get-Files (Split-Path -Parent $repo) $rel
+        if ($found.Count -eq 0) { $missing += $rel }
         foreach ($k in $found.Keys) { $nativeFiles[$k] = $found[$k].FullName }
+    }
+    if ($missing.Count -gt 0) {
+        $hint = if ($missing -like "*.dll") { "`nBuild the DLLs first: native\build.ps1" } else { "" }
+        throw "missing files, nothing packaged:`n  $($missing -join "`n  ")$hint"
     }
 
     New-Item -ItemType Directory -Force $OutDir | Out-Null
