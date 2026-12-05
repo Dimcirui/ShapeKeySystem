@@ -22,14 +22,18 @@ end
 
 function S.validate(calibration) return B.validate(calibration, { label = "Leon", taps = true }) end
 
+function S.protect(calibration)
+    for _, name in ipairs(calibration.native_names or {}) do protected[Hash.hash(name)] = true end
+    for _, r in ipairs(calibration.rules) do
+        for _, tap in ipairs(r.taps or {}) do protected[Hash.hash(PREFIX .. tap)] = true end
+    end
+end
+
 function S.configure(calibration)
     local ok, why = S.validate(calibration)
     if not ok then return false, why end
     data, protected = calibration, {}
-    for _, name in ipairs(calibration.native_names or {}) do protected[Hash.hash(name)] = true end
-    for _, r in ipairs(data.rules) do
-        for _, tap in ipairs(r.taps or {}) do protected[Hash.hash(PREFIX .. tap)] = true end
-    end
+    S.protect(calibration)
     return true
 end
 
@@ -69,6 +73,29 @@ function S.bind(face, keys, calibration, read_only)
         count = call(mesh, "get_BlendShapeChannelNum") }
     local hashes = S.hashes(mesh)
     h.joints = B.bind_joints(face, data)
+    if data.generic then
+        -- Each fallback handle uses its own initial pose; never copy Leon/Ada rest rotations.
+        local specs, baselines, sample = {}, {}, B.sampler(h.joints)
+        for name, spec in pairs(data.joints) do
+            local bone = spec.bone or name
+            if baselines[bone] == nil then
+                local _, q = sample(name)
+                local ok, neutral = pcall(function()
+                    if not finite(q.x) or not finite(q.y) or not finite(q.z) or not finite(q.w) then return end
+                    local norm = math.sqrt(q.x^2 + q.y^2 + q.z^2 + q.w^2)
+                    if norm >= .9 and norm <= 1.1 then return {0,0,0,q.x/norm,q.y/norm,q.z/norm,q.w/norm} end
+                end)
+                baselines[bone] = ok and neutral or false
+            end
+            if baselines[bone] then
+                specs[name] = {bone=bone, kind=spec.kind, axis=spec.axis, neutral=baselines[bone]}
+            else
+                h.joints[name], specs[name] = nil, spec
+            end
+        end
+        data = {generic=true, joints=specs, rules=data.rules, rig=data.rig}
+        h.calibration = data
+    end
     -- the joints and crct taps as lists, for one ShapeKeySystem_Native.dll call per read
     h.joint_names, h.joint_addresses = {}, {}
     for name, joint in pairs(h.joints) do
@@ -122,6 +149,9 @@ function S.read(h, P, inv_full)
         bound = finite(cn) and finite(wc) and finite(length) and cn == h.count
         limit = bound and math.min(cn, wc, length) or 0
     end
+    local function usable(v)
+        return finite(v) and (not data.generic or (v >= -0.005 and v <= 1.005))
+    end
     local function source(rule)
         local value
         for _, name in ipairs(rule.taps) do
@@ -137,10 +167,11 @@ function S.read(h, P, inv_full)
                         state = finite(v) and "ok" or "read_failed"
                     end
                 end
-                if not finite(v) and finite(motion_values[name]) then
+                if not usable(v) and usable(motion_values[name]) then
                     v, state = motion_values[name], "motion"
                 end
-                h.status[name], taps[name] = state, finite(v) and v or false
+                if finite(v) and not usable(v) then state = "outside_normalized_range" end
+                h.status[name], taps[name] = state, usable(v) and v or false
             end
             local v = taps[name]
             if finite(v) and (not value or v > value) then value = v end
@@ -164,7 +195,7 @@ function S.read(h, P, inv_full)
         needed.L_Eye, needed.R_Eye = true, true
         return needed
     end
-    motion_values = NativeFace.read(h.animation, not h.read_only, select_bones)
+    motion_values = NativeFace.read(h.animation, not h.read_only and not data.generic, select_bones)
     h.motion_values = motion_values
     local sample_bone = B.sampler(h.joints)
     -- ShapeKeySystem_Native.dll reads every calibrated joint in one call
@@ -201,7 +232,7 @@ function S.read(h, P, inv_full)
         return NativeFace.sample(h.animation, name)
     end
     local values, measured = B.evaluate(data, sample, source, not h.read_only)
-    NativeFace.apply(h.animation, values)
+    if not data.generic then NativeFace.apply(h.animation, values) end
     for _, key in ipairs(h.keys) do P[key] = (values[by_key[key]] or 0) * inv_full end
     return values, measured, taps
 end
@@ -223,10 +254,16 @@ function S.snapshot(face, calibration, cache)
     local data = calibration or data
     local h = cache and cache.h or S.bind(face, {}, data, true)
     if cache then cache.h = h end
-    local outputs, measured = S.read(h, {}, 1)
+    data = h.calibration
+    local outputs, measured, sources = S.read(h, {}, 1)
     local result = { joints = {}, measurements = {}, taps = {}, outputs = outputs,
         status = {}, calibration = data }
     result.joints, result.status = B.snapshot_joints(face, data, DIAGNOSTIC_JOINTS)
+    if data.generic then
+        for name, value in pairs(sources) do
+            if finite(value) then result.taps[PREFIX .. name] = value end
+        end
+    end
     for name, value in pairs(measured) do
         if finite(value) then result.measurements[name] = value end
     end

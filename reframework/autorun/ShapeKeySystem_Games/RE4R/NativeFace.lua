@@ -63,7 +63,7 @@ function F.bind(face, calibration, joints, diagnostic)
             wanted[#wanted + 1] = {name = name, hash = Hash.hash(PREFIX .. name)}
         end
     end
-    if diagnostic then
+    if diagnostic and not calibration.generic then
         for _, full in ipairs(calibration.native_names or {}) do
             if full:sub(1, #PREFIX) == PREFIX then want(full:sub(#PREFIX + 1)) end
         end
@@ -72,12 +72,12 @@ function F.bind(face, calibration, joints, diagnostic)
             for _, name in ipairs(rule.taps or {}) do want(name) end
         end
     end
-    for _, name in ipairs(Deform.inputs()) do want(name) end
+    if not calibration.generic then for _, name in ipairs(Deform.inputs()) do want(name) end end
     local bones, available, real_blink = {}, {}, {}
     for name, spec in pairs(calibration.joints or {}) do
         local bone = spec.bone or name
         available[name] = joints[name] ~= nil
-        if not available[name] then bones[name] = {name = bone, neutral = spec.neutral, kind = spec.kind} end
+        if not calibration.generic and not available[name] then bones[name] = {name = bone, neutral = spec.neutral, kind = spec.kind} end
     end
     for _, rule in ipairs(calibration.rules or {}) do
         if (rule.key == "eyeBlinkLeft" or rule.key == "eyeBlinkRight") and rule.joint and available[rule.joint] then
@@ -86,7 +86,7 @@ function F.bind(face, calibration, joints, diagnostic)
     end
     return {motion = motion, wanted = wanted, bones = bones, poses = {}, real_blink = real_blink,
         pose_reader = next(bones) and Pose.bind(motion, bones) or nil, deformer = Deform.bind(face),
-        indices = {}, next_check = 0, status = "pending"}
+        indices = {}, next_check = 0, status = "pending", generic = calibration.generic}
 end
 local function read(h, register, select_bones)
     if not h then return {} end
@@ -133,15 +133,17 @@ local function read(h, register, select_bones)
             end
         end
     end
-    local inputs, present = Deform.inputs(), 0
-    for _, name in ipairs(inputs) do if finite(out[name]) then present = present + 1 end end
-    if present < #inputs then
-        -- Register only native correction inputs when the current Motion table lacks them.
-        for name, value in pairs(Deform.read(h.deformer, register)) do
-            if out[name] == nil then out[name], n = value, n + 1 end
-        end
-    elseif h.deformer then h.deformer.status = "not_needed" end
-    local c = (h.pose_reader or not h.real_blink.eyeBlinkLeft or not h.real_blink.eyeBlinkRight) and controller(h)
+    if not h.generic then
+        local inputs, present = Deform.inputs(), 0
+        for _, name in ipairs(inputs) do if finite(out[name]) then present = present + 1 end end
+        if present < #inputs then
+            -- Register only native correction inputs when the current Motion table lacks them.
+            for name, value in pairs(Deform.read(h.deformer, register)) do
+                if out[name] == nil then out[name], n = value, n + 1 end
+            end
+        elseif h.deformer then h.deformer.status = "not_needed" end
+    end
+    local c = not h.generic and (h.pose_reader or not h.real_blink.eyeBlinkLeft or not h.real_blink.eyeBlinkRight) and controller(h)
     local needed = select_bones and select_bones(out)
     local sampled = h.pose_reader and Pose.read(h.pose_reader, c, needed) or {}
     local poses, bone_count = {}, 0
@@ -153,7 +155,7 @@ local function read(h, register, select_bones)
         end
     end
     h.poses = poses
-    local blink = (not h.real_blink.eyeBlinkLeft or not h.real_blink.eyeBlinkRight) and call(c, "get_BlinkRate")
+    local blink = not h.generic and (not h.real_blink.eyeBlinkLeft or not h.real_blink.eyeBlinkRight) and call(c, "get_BlinkRate")
     h.blink = finite(blink) and math.max(0, math.min(1, blink)) or nil
     h.status = n > 0 and "motion_curves" or "no_native_curves"
     h.values, h.curve_count, h.bone_count = out, n, bone_count

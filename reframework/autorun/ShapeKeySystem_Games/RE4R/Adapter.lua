@@ -93,8 +93,7 @@ local function head()
         or call(ctx, "get_HeadGameObject")
     return transform(go)
 end
--- the person of each head group; only people with a calibration (builtin/re4/<id>.json) have their
--- face read, the others get sculpt, bindings and drivers without expressions
+-- The person of each stock head group. A head without an actor calibration uses the default.
 local ACTORS = { cha000 = "leon", cha005 = "leon", cha006 = "leon", cha500 = "leon",
     cha200 = "ada", cha800 = "ada", cha801 = "ada", cha803 = "ada",
     cha100 = "ashley", cha102 = "ashley", cha300 = "luis", chi100 = "luis",
@@ -109,12 +108,23 @@ local function actor_of_path(p)
     local g = group_of(p)
     return g and ACTORS[g] or nil
 end
-local character_of_path = actor_of_path
+-- Unknown groups qualify only at original-style character head paths.
+local function face_path(p)
+    if actor_of_path(p) then return p:match("/ch%a%d%d%d_1[01][_%w]*%.mesh") ~= nil end
+    if not calibrations.default then return false end
+    local group, slot = p:match("/(ch%a%d%d%d)_(1[01])[_%w]*%.mesh[%d.]*$")
+    return group ~= nil and (p:find("/character/", 1, true) or p:sub(1, 10) == "character/")
+        and p:find("/" .. slot .. "/", 1, true) ~= nil
+end
+local function character_of_path(p)
+    return actor_of_path(p) or (face_path(p) and group_of(p) or nil)
+end
+local function calibration_of(p)
+    if face_path(p) then return calibrations[actor_of_path(p)] or calibrations.default end
+end
 
--- Another person's calibration reads wrong expressions from this face, so a person without one
--- gets a handle that reads nothing (and no eye joints: no gaze either).
 function A.bind(face, keys)
-    local calibration = calibrations[actor_of_path(path(face))]
+    local calibration = calibration_of(path(face))
     if not calibration then return { uncalibrated = true, keys = keys, status = {} } end
     return Signals.bind(face, keys, calibration)
 end
@@ -132,9 +142,6 @@ function A.primary_root()
     return transform(call(ctx, "get_BodyGameObject") or call(ctx, "get_GameObject"))
 end
 -- Head identity follows its actor and mesh slot; replacement rigs may omit individual face joints.
-local function face_path(p)
-    return actor_of_path(p) ~= nil and p:match("/ch%a%d%d%d_1[01][_%w]*%.mesh") ~= nil
-end
 function A.is_face(tr) return face_path(path(tr)) end
 function A.primary_ready()
     local h = head()
@@ -142,7 +149,7 @@ function A.primary_ready()
 end
 function A.faces() local h = head(); return h and {h} or {} end
 function A.instance_root(face)
-    local actor, node = actor_of_path(path(face)), face
+    local actor, node = character_of_path(path(face)), face
     for _ = 1, 6 do
         local parent = call(node, "get_Parent")
         if not parent then break end
@@ -171,7 +178,7 @@ function A.face_root(face)
 end
 
 -- the person a head belongs to (Core/Actors.lua): "leon" / "ada"
-function A.actor_of(face) return actor_of_path(path(face)) end
+function A.actor_of(face) return character_of_path(path(face)) end
 -- every person `actor_of` can return, and the person of a part ID or mesh path (public API)
 A.actor_ids = PEOPLE
 function A.actor_of_part(p)
@@ -258,7 +265,7 @@ A.slot_names = { ["00"] = "身体", ["10"] = "头部", ["20"] = "头发" }
 function A.model_of(part)
     for _, who in ipairs(PEOPLE) do if part == who then return part end end
     local id = part:match("^(ch%a%d%d%d)_")
-    local actor = id and ACTORS[id] or actor_of_path(path(head()))
+    local actor = id and (ACTORS[id] or (calibrations.default and id)) or character_of_path(path(head()))
     local slot = part:match("^ch%a%d%d%d_(%d%d)$")
     return actor or "leon", A.slot_names[slot] and slot or part
 end
@@ -436,7 +443,7 @@ function A.native_snapshot()
     if not A.primary_ready() then snapshot_cache = nil; return nil, "角色头部尚未就绪" end
     local h = head()
     local sig = A.signature(A.primary_root())
-    local calibration = calibrations[actor_of_path(path(h))]
+    local calibration = calibration_of(path(h))
     if not calibration then snapshot_cache = nil; return nil, "这个角色没有表情标定" end
     local c = snapshot_cache
     if not (c and c.sig == sig and c.face == h:get_address() and c.calibration == calibration) then
@@ -493,15 +500,26 @@ function A.init(events)
         local root = A.primary_root()
         return root:get_address(), A.signature(root)
     end)
-    for _, actor in ipairs(CALIBRATED) do
-        local ok, d = pcall(json.load_file, "ShapeKeySystem/builtin/re4/" .. actor .. ".json")
-        if not ok then return false, L.f("%s 标定文件无法读取", actor) end
-        local configured, valid, why = pcall(Signals.validate, d)
-        if not configured then return false, L.f("%s 标定格式无效", actor) end
-        if not valid then return false, why end
-        calibrations[actor] = d
+    calibrations = {}
+    local ok, fallback = pcall(json.load_file, "ShapeKeySystem/builtin/re4/default.json")
+    if ok and type(fallback) == "table" then
+        local checked, valid = pcall(Signals.validate, fallback)
+        if checked and valid then fallback.generic = true; calibrations.default = fallback end
     end
-    return Signals.configure(calibrations.leon)
+    for _, actor in ipairs(CALIBRATED) do
+        local loaded, d = pcall(json.load_file, "ShapeKeySystem/builtin/re4/" .. actor .. ".json")
+        if not loaded then return false, L.f("%s 标定文件无法读取", actor) end
+        if d ~= nil then
+            local configured, valid, why = pcall(Signals.validate, d)
+            if not configured then return false, L.f("%s 标定格式无效", actor) end
+            if not valid then return false, why end
+            calibrations[actor] = d
+        end
+    end
+    local configured, why = Signals.configure(calibrations.leon or calibrations.default or {joints={}, rules={}})
+    if not configured then return false, why end
+    if calibrations.default then Signals.protect(calibrations.default) end
+    return true
 end
 -- Lookup results, including absent objects, live only within one engine callback.
 local lookup
