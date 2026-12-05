@@ -34,6 +34,7 @@ AVATARS = {
     "manuka": EXT + r"manuka\MANUKA.fbx",
     "nitco": EXT + r"nitco\nitco.fbx",
     "plum": EXT + r"plum\Plum.fbx",
+    "repi": EXT + r"repi\Repi.fbx",
     "rindo": EXT + r"rindo\RINDO.fbx",
     "selestia": EXT + r"selestia\SELESTIA.fbx",
 }
