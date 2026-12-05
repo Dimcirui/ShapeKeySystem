@@ -97,7 +97,7 @@ check(asel[1] and asel[2] == asel[1], "ARKit: alias and canonical both kept (no 
 local VRC_EXPECT = { airi = "airi", chocolat = "chocolat", plum = "chocolat", lime = "chocolat",
     kaguya = "kaguya", karin = "karin", kipfel = "kipfel", mafuyu = "mafuyu", maya = "maya",
     moko = "moko", nitco = "nitco", sairou = "sairou", milltina = "milltina", shinano = "shinano",
-    shinano_arkit = "arkit", manuka = "manuka", kumaly = "manuka", rindo = "manuka", selestia = "manuka" }
+    shinano_arkit = "arkit", manuka = "manuka", kumaly = "manuka", rindo = "manuka", selestia = "manuka", repi = "repi" }
 for face, want in pairs(VRC_EXPECT) do
     local best, best_n, second = nil, -1, -1
     for _, e in ipairs(Profile.list) do
