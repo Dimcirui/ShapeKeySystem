@@ -258,6 +258,9 @@ function D.draw()
     local changed, v = imgui.checkbox(L.tr("启用"), rt.enabled)
     if changed then call("set_enabled", { on = v }) end
     imgui.same_line()
+    changed, v = imgui.checkbox(L.tr("性能模式"), st.settings.performance_mode == true)
+    if changed then call("set_setting", { key = "performance_mode", value = v }) end
+    imgui.same_line()
     changed, v = imgui.checkbox(L.tr("表情驱动"), st.settings.expression_enabled ~= false)
     if changed then call("set_setting", { key = "expression_enabled", value = v }) end
     if st.settings.hold_available then
@@ -266,6 +269,11 @@ function D.draw()
         if changed then call("set_setting", { key = "hold_face_bones", value = v }) end
         if st.settings.hold_face_bones and (st.settings.hold_status or "") ~= "" then
             imgui.same_line(); imgui.text(L.tr(st.settings.hold_status))
+        end
+        if st.settings.hold_face_bones then
+            imgui.same_line()
+            changed, v = imgui.checkbox(L.tr("审计日志") .. "##hold_audit", st.debug.hold_audit == true)
+            if changed then call("hold_audit", { on = v }) end
         end
     end
     imgui.same_line()
@@ -345,6 +353,11 @@ function D.draw()
         if changed then call("set_setting", { key = "expression_interval", value = v }) end
         changed, v = imgui.slider_int(L.tr("其他角色表情间隔（帧）"), se.actor_expression_interval or 1, 1, 4)
         if changed then call("set_setting", { key = "actor_expression_interval", value = v }) end
+        changed, v = imgui.slider_int(L.tr("其他角色驱动距离（米，0=不限）"), math.floor(se.npc_distance or 20), 0, 60)
+        if changed then call("set_setting", { key = "npc_distance", value = v }) end
+        changed, v = imgui.checkbox(L.tr("画面外的其他角色暂停表情"), se.npc_offscreen_pause ~= false)
+        if changed then call("set_setting", { key = "npc_offscreen_pause", value = v }) end
+        for k, ev in pairs(se.effective or {}) do imgui.text(L.f("性能模式下 %s：%s", k, tostring(ev))) end
         changed, v = imgui.checkbox(L.tr("截断到 0..1"), se.clamp)
         if changed then call("set_setting", { key = "clamp", value = v }) end
         if se.scene_search_available ~= false then
