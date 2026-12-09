@@ -3,7 +3,8 @@
 --
 -- File: <src>/conditions/<id>.json (src = user | mods), schema "sks.conditions/1":
 --   { name, auto = true,
---     clips  = { <clip id> = { values = { <key> = weight }, fade_in = s, fade_out = s } },
+--     clips  = { <clip id> = { values = { <key> = weight }, fade_in = s, fade_out = s,
+--                              groups = [ { group = <key group name>, option = <option name> } ] } },
 --     states = [ { clip = <clip id>, exclusive = false, rules = [ { logic = "AND"|"OR", hold = s,
 --                                                conditions = [ {type, op, value, band} ] } ] } ] }
 -- states are in priority order: every state with a matching rule (or still inside its hold time)
@@ -21,6 +22,13 @@
 -- that are not driven by the expression profile count as e = 0 (E.for_key) and go through the
 -- same mix, so a clip always remaps on top of the sculpt value (user decision 2026-10-10).
 -- Only the master hunter in gameplay; everything fades out while the game gate is closed.
+--
+-- Linked key group options (clip.groups): a clip also sets the keys of these options to their
+-- fixed values, read from the key groups of the edited character's sculpt preset (E.key_groups,
+-- set by API) whenever they change. On a key two links share the first link wins, and the clip's
+-- own values win over every link. A link the preset lacks adds nothing. The keys play like any
+-- clip value (remapped on top of the sculpt value), so a link adds an option, it does not switch
+-- the group.
 
 local U = require("ShapeKeySystem_Core.Util")
 local Cnd = require("ShapeKeySystem_Core.Conditions")
@@ -44,7 +52,9 @@ local last_clock = nil
 local slot_cache, slot_cache_for = nil, nil
 
 local active_list, active_data, active_dirty = {}, nil, true
-local target_indexes = {}
+local active_values = {}    -- clip id -> the keys it sets (E.clip_values), for the active clips
+local target_indexes = {}   -- clip id -> { src = values table, index }
+local last_groups, last_stamp = nil, nil
 
 -- ---------------------------------------------------------------- files
 function E.validate(d)
@@ -58,6 +68,12 @@ function E.validate(d)
         end
         for _, f in ipairs({ "fade_in", "fade_out" }) do
             if c[f] ~= nil and type(c[f]) ~= "number" then return false, "clip " .. id .. ": " .. f .. " must be a number" end
+        end
+        if c.groups ~= nil and type(c.groups) ~= "table" then return false, "clip " .. id .. ": groups must be a list" end
+        for _, g in ipairs(c.groups or {}) do
+            if type(g) ~= "table" or type(g.group) ~= "string" or type(g.option) ~= "string" then
+                return false, "clip " .. id .. ": groups need a group and an option name"
+            end
         end
     end
     if d.states ~= nil and type(d.states) ~= "table" then return false, "states must be a list" end
@@ -81,6 +97,7 @@ local function normalize(d)
         c.values = type(c.values) == "table" and c.values or {}
         c.fade_in = tonumber(c.fade_in) or 0.15
         c.fade_out = tonumber(c.fade_out) or 0.3
+        c.groups = type(c.groups) == "table" and c.groups or {}
     end
     d.states = type(d.states) == "table" and d.states or {}
     for _, s in ipairs(d.states) do
@@ -97,6 +114,51 @@ local function normalize(d)
     return d
 end
 E.normalize = normalize
+
+-- ---------------------------------------------------------------- linked key group options
+-- () -> the edited character's key groups (Sculpt.K.groups) and a value that changes with every
+-- edit of them (Sculpt.edit_mark); set by API
+E.key_groups = function() return nil, nil end
+
+local merged = setmetatable({}, { __mode = "k" })   -- clip table -> { values, groups, stamp, missing }
+
+local function find_option(groups, link)
+    for _, g in ipairs(groups or {}) do
+        if g.name == link.group then
+            for _, o in ipairs(g.options or {}) do if o.name == link.option then return o end end
+            return nil
+        end
+    end
+end
+
+-- the keys a clip sets: its linked options' values, then its own values over them
+function E.clip_values(c)
+    if not c.groups or #c.groups == 0 then return c.values end
+    local groups, stamp = E.key_groups()
+    local m = merged[c]
+    if m and m.groups == groups and m.stamp == stamp then return m.values end
+    local values, missing = {}, {}
+    for i, link in ipairs(c.groups) do
+        local o = find_option(groups, link)
+        if o then
+            for k, v in pairs(o.values or {}) do
+                if values[k] == nil then values[k] = (tonumber(v) or 0) + 0.0 end
+            end
+        else
+            missing[i] = true
+        end
+    end
+    for k, v in pairs(c.values) do values[k] = v end
+    merged[c] = { values = values, groups = groups, stamp = stamp, missing = missing }
+    return values
+end
+
+-- links of a clip the edited character's key groups lack: { [link index] = true }
+function E.missing_links(c)
+    E.clip_values(c)
+    local m = merged[c]
+    return m and m.missing or {}
+end
 
 function E.load_all()
     local list = {}
@@ -169,6 +231,7 @@ function E.import_values(clip, values)
         E.current.dirty = true
         slot_cache = nil
         active_data = nil
+        merged[c] = nil
     end
     return true, nil, nil, n
 end
@@ -266,6 +329,15 @@ function E.update(live)
     for id in pairs(alpha) do
         if not clips[id] then alpha[id] = nil; changed = true end
     end
+    -- the key groups changed: a playing clip that links options sets other keys or values now
+    local groups, stamp = E.key_groups()
+    if groups ~= last_groups or stamp ~= last_stamp then
+        last_groups, last_stamp = groups, stamp
+        for id, a in pairs(alpha) do
+            local c = clips[id]
+            if a > 0 and c and c.groups and #c.groups > 0 then changed = true end
+        end
+    end
     E.animating = changed
     return changed
 end
@@ -300,7 +372,24 @@ local function active_clips()
         local id = set[i]
         if (alpha[id] or 0) > 0 and data.clips[id] then active_list[#active_list + 1] = id end
     end
+    for id in pairs(active_values) do active_values[id] = nil end
+    for _, id in ipairs(active_list) do
+        local values = E.clip_values(data.clips[id])
+        active_values[id] = values
+        local t = target_indexes[id]
+        if t and t.src ~= values then target_indexes[id] = nil end
+    end
     return active_list
+end
+
+local function index_of(id)
+    local t = target_indexes[id]
+    if not t then
+        local values = active_values[id]
+        t = { src = values, index = TargetIndex.build(values) }
+        target_indexes[id] = t
+    end
+    return t.index
 end
 
 function E.any()
@@ -316,7 +405,7 @@ function E.apply(prog, resolve, W)
     slot_cache = slot_cache or {}
     for _, id in ipairs(active_clips()) do
         local a = alpha[id]
-        for key, target in pairs(data.clips[id].values) do
+        for key, target in pairs(active_values[id]) do
             local s = slot_cache[key]
             if s == nil then s = resolve(key) or false; slot_cache[key] = s end
             if s then
@@ -333,24 +422,14 @@ function E.for_key(key_name, e)
     if #ids == 0 then return e end
     local n, v = TargetIndex.norm(key_name), e
     for _, id in ipairs(ids) do
-        local index = target_indexes[id]
-        if not index then
-            index = TargetIndex.build(active_data.clips[id].values)
-            target_indexes[id] = index
-        end
-        v = TargetIndex.blend(index, n, v, alpha[id])
+        v = TargetIndex.blend(index_of(id), n, v, alpha[id])
     end
     return v
 end
 
 function E.targets(out)
     for _, id in ipairs(active_clips()) do
-        local index = target_indexes[id]
-        if not index then
-            index = TargetIndex.build(active_data.clips[id].values)
-            target_indexes[id] = index
-        end
-        for name in pairs(index) do out[name] = true end
+        for name in pairs(index_of(id)) do out[name] = true end
     end
 end
 

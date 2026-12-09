@@ -189,7 +189,7 @@ check(st.runtime.ui_open == false, "panel closed again")
 -- save, select, bind
 local ok, _, _, res = SKS.call("cond_save", {})
 check(ok and res.id == "Test Set" and not st.conditions.current.dirty, "cond_save writes user/conditions/Test Set.json")
-check(#st.conditions.sets >= 1 and st.conditions.global_name == "Test Set", "listed; used as the global set")
+check(#st.conditions.sets >= 1 and st.conditions.picked_name == "Test Set", "listed; picked for the edited character")
 SKS.call("cond_select", { name = "" }); ticks(1)
 check(st.conditions.current == nil, "select none")
 SKS.call("cond_select", { name = "Test Set" }); ticks(1)
@@ -388,6 +388,41 @@ do
         "import: unknown key group refused")
     check(not SKS.call("cond_import_sculpt", { clip = "opt", name = "Cond Groups", group = "Look", option = 3 }),
         "import: unknown option refused")
+
+    -- a combination linking a key group option plays the option's values, read from the groups
+    local function near(a, b) return math.abs(a - b) < 1e-6 end
+    rd = { auto = false, clips = { link = { values = {}, groups = { { group = "Look", option = "A" } },
+                                            fade_in = 0, fade_out = 0 } }, states = {} }
+    check(SKS.call("cond_edit", { data = rd }), "link: a combination with a linked option is accepted")
+    SKS.call("cond_preview", { clip = "link" }); ticks(3)
+    check(near(WEIGHTS[si], 0.4), string.format("link: the option's value plays (0.4, got %.4f)", WEIGHTS[si]))
+    SKS.call("key_group_assign", { group = "Look", option = 1, names = { self_key }, values = { [self_key] = 0.6 } }); ticks(3)
+    check(near(WEIGHTS[si], 0.6), string.format("link: an edit of the option follows (0.6, got %.4f)", WEIGHTS[si]))
+    rd.clips.link.groups[2] = { group = "Look", option = "B" }
+    SKS.call("cond_edit", { data = rd }); ticks(3)
+    check(near(WEIGHTS[si], 0.6) and near(WEIGHTS[ei], 0.7), "link: two options of one group both play")
+    rd.clips.link.values = { [self_key] = 0.2 }
+    SKS.call("cond_edit", { data = rd }); ticks(3)
+    check(near(WEIGHTS[si], 0.2), "link: the combination's own value wins over the option")
+    rd.clips.link.values, rd.clips.link.groups = {}, { { group = "Look", option = "Nope" } }
+    SKS.call("cond_edit", { data = rd }); ticks(3)
+    check(near(WEIGHTS[si], 0) and Cx.missing_links(Cx.current.data.clips.link)[1] == true,
+        "link: an option the groups lack adds nothing and is reported missing")
+    SKS.call("cond_preview", {}); ticks(3)
+    check(not SKS.call("cond_edit", { data = { clips = { x = { values = {}, groups = { { group = 1 } } } } } }),
+        "link: a link without group and option names is refused")
+    rd.clips.link.groups = { { group = "Look", option = "A" } }
+    SKS.call("cond_edit", { data = rd })
+    local page = Panel.ui.page
+    Panel.ui.page = "cond"; Panel.ui.page_state.cond.tab = "clips"; Panel.ui.page_state.cond.open_clip = "link"
+    frame(); frame()
+    local reopened = #DRAWS == 0
+    if reopened then KEYS[0x2E] = true; frame(); KEYS[0x2E] = false; frame(); frame() end
+    check(find("键组「Look」· A") ~= nil and find("＋ 关联键组选项…") ~= nil and find("页面出错") == nil,
+        "link row: the linked option and the picker show")
+    Panel.ui.page_state.cond.open_clip = nil
+    if reopened then KEYS[0x2E] = true; frame(); KEYS[0x2E] = false; frame() end
+    Panel.ui.page = page
     SKS.call("key_group_delete", { group = "Look" })
 
     -- presets without keys on the scanned meshes are left out; keys of other combinations stay

@@ -71,8 +71,9 @@ local DEFAULTS = {
     hold_face_bones = false,
     -- sculpt slider upper end, for every key (1 = the authored shape; 2 = exaggerated)
     sculpt_max = 1.0,
-    -- conditional expression set used when no parent preset names one ("" = none)
-    conditions = "",
+    -- conditional expression set used when no parent preset names one ("" = none); with
+    -- characters, each one's own pick (actor id -> set id, "" = none) comes first
+    conditions = "", conditions_by_actor = {},
     -- driver set in effect (user/drivers/ or mods/drivers/, "" = none) and the drivers' master switch
     drivers = "", drivers_enabled = true,
     -- face navigator art on the basic page: data/ShapeKeySystem/faces/<id>.json
@@ -188,6 +189,8 @@ NativeSignals.on_export = function() Playback.refresh() end
 state.mocap = Mocap.view
 state.drivers = Drivers.view
 Drivers.clip_progress = CondExpr.alpha
+-- condition clips read the key group options they link from the edited character's groups
+CondExpr.key_groups = function() return Sculpt.K.groups, Sculpt.edit_mark() end
 -- characters by person (Actors.lua): list = {{id, name, player, copies}}, selected (being edited),
 -- wanted (picked in the panel, may be absent), player_id (the player's character), enabled (the
 -- game tells people apart)
@@ -3399,6 +3402,8 @@ function C.build_cond_state()
     cs.binding_name = b and b.data and b.data.conditions or nil
     cs.binding_part = b and b.part or nil
     cs.global_name = cfg.conditions ~= "" and cfg.conditions or nil
+    -- the edited character's own pick (C.picked_conditions is set further down, before any call)
+    cs.picked_name = C.picked_conditions and C.picked_conditions() or nil
     bump("conditions")
     if C.update_touch_map then C.update_touch_map() end   -- a set may carry its own interactions
 end
@@ -3423,9 +3428,32 @@ function C.update_cond_live()
     lc.sampled = C.cond_live == true
 end
 
+-- the set picked by hand for the edited character, used when its binding names none: the
+-- character's own pick, else the global one (characters never picked for, games without characters)
+local function picked_conditions()
+    local actor = edited_actor()
+    local by = cfg.conditions_by_actor
+    local v = actor ~= "" and type(by) == "table" and by[actor] or nil
+    if type(v) ~= "string" then v = cfg.conditions end
+    return v ~= "" and v or nil
+end
+C.picked_conditions = picked_conditions
+
+-- a pick in the panel: the edited character's own, or the global one without characters
+local function remember_conditions(id)
+    local actor = edited_actor()
+    if actor == "" then
+        cfg.conditions = id
+    else
+        if type(cfg.conditions_by_actor) ~= "table" then cfg.conditions_by_actor = {} end
+        cfg.conditions_by_actor[actor] = id
+    end
+    save_soon()
+end
+
 function C.select_conditions()
     local b = C.binding
-    local want = b and b.data and b.data.conditions or (cfg.conditions ~= "" and cfg.conditions or nil)
+    local want = b and b.data and b.data.conditions or picked_conditions()
     local cur = CondExpr.current
     local cs = state.conditions
     if cs.binding_name ~= (b and b.data and b.data.conditions or nil) or cs.binding_part ~= (b and b.part or nil) then
@@ -3451,14 +3479,14 @@ function cmds.cond_select(a)
     if a.name == nil or a.name == "" then
         if CondExpr.current and CondExpr.current.dirty and not a.discard then return false, "E_BAD_ARGS", "unsaved edits" end
         CondExpr.current = nil; CondExpr.reset()
-        cfg.conditions = ""; save_soon()
+        if not (C.binding and C.binding.data and C.binding.data.conditions) then remember_conditions("") end
     else
         if CondExpr.current and CondExpr.current.dirty and CondExpr.current.id ~= a.name and not a.discard then
             return false, "E_BAD_ARGS", "unsaved edits"
         end
         if CondExpr.current and CondExpr.current.id ~= a.name then CondExpr.current = nil end
         if not CondExpr.select(a.name) then return false, "E_NOT_FOUND", "condition set not found: " .. tostring(a.name) end
-        if not (C.binding and C.binding.data and C.binding.data.conditions) then cfg.conditions = CondExpr.current.id; save_soon() end
+        if not (C.binding and C.binding.data and C.binding.data.conditions) then remember_conditions(CondExpr.current.id) end
     end
     C.build_cond_state()
     return true
@@ -3513,7 +3541,7 @@ end
 function cmds.cond_save(a)
     local ok, code, msg, res = CondExpr.save(a.as_name)
     if not ok then return false, code, msg end
-    if not (C.binding and C.binding.data and C.binding.data.conditions) then cfg.conditions = res.id; save_soon() end
+    if not (C.binding and C.binding.data and C.binding.data.conditions) then remember_conditions(res.id) end
     C.build_cond_state()
     notice("info", I18n.f("已保存条件规则：%s", CondExpr.current.name))
     return true, nil, nil, res
