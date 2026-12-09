@@ -144,8 +144,10 @@ local function fail(e, reason)
     H.status = reason
 end
 
-local function snapshot(e)
-    local pos, rot, scale = {}, {}, {}
+-- into (optional): {pos, rot, scale} filled in place (the per-frame hold reuses its tables)
+local function snapshot(e, into)
+    local pos, rot, scale
+    if into then pos, rot, scale = into[1], into[2], into[3] else pos, rot, scale = {}, {}, {} end
     for i, j in ipairs(e.joints) do
         pos[i], rot[i] = M_GPOS:call(j.joint), M_GROT:call(j.joint)
         if M_GSCALE and M_SSCALE then scale[i] = M_GSCALE:call(j.joint) end
@@ -237,8 +239,9 @@ local function target_pose(e)
     return { joints = joints, pos = pos, rot = rot, scale = scale, matches = matches, total = total }
 end
 
-local function snapshot_targets(t)
-    local pos, rot, scale = {}, {}, {}
+local function snapshot_targets(t, into)
+    local pos, rot, scale
+    if into then pos, rot, scale = into[1], into[2], into[3] else pos, rot, scale = {}, {}, {} end
     for k, joint in ipairs(t.joints) do
         pos[k], rot[k], scale[k] = M_GPOS:call(joint.joint), M_GROT:call(joint.joint), M_GSCALE:call(joint.joint)
     end
@@ -329,15 +332,25 @@ end
 -- 返回 false 时，源和部件仍处于本帧的动画姿势，可直接开始新一轮静音。
 local function hold(e, addr)
     -- 先读源与目标部件的动画姿势，再一起写回中性；两者必须来自同一帧，否则恢复会互相覆盖。
-    e.animated = { snapshot(e) }
+    -- 每帧的动画姿势写进这张脸自己的固定表；cleanup 只清引用，表留给下一帧
+    e.animated_buf = e.animated_buf or { {}, {}, {} }
+    snapshot(e, e.animated_buf)
+    e.animated = e.animated_buf
     if e.verify_on_motion and not matches_neutral(e, e.animated) then return false end
-    if e.tpose then e.tanimated = { snapshot_targets(e.tpose) } end
+    if e.tpose then
+        e.tanimated_buf = e.tanimated_buf or { {}, {}, {} }
+        snapshot_targets(e.tpose, e.tanimated_buf)
+        e.tanimated = e.tanimated_buf
+    end
     e.resume = nil
     local p = pre[addr]
     if not p then p = {}; pre[addr] = p end
+    local a = e.animated
     for i, j in ipairs(e.joints) do
         if watched[j.name] then
-            p[j.name] = { e.animated[1][i], e.animated[2][i], e.animated[3][i] }
+            local q = p[j.name]
+            if q then q[1], q[2], q[3] = a[1][i], a[2][i], a[3][i]
+            else p[j.name] = { a[1][i], a[2][i], a[3][i] } end
         end
     end
     write_pose(e)
@@ -386,6 +399,42 @@ local function forget_expired_layers(e, adapter, face)
 end
 
 -- 仅在动画更新后采样一次信号；失败项退避重试，不把失败姿势作为中性脸。
+-- 一张脸：接管、采集、固定。出错只让这张脸进入失败重试，不影响其他脸。
+local function update_face(adapter, face, addr, targets)
+    local passed = targets and targets[addr] or nil
+    local sig = targets_sig(passed)
+    local e = faces[addr]
+    if e and e.target_sig ~= sig then
+        -- 穿戴部件已重建：目标骨骼引用失效，先恢复源骨骼并重新采集。
+        e.targets, e.tpose, e.tanimated = nil, nil, nil
+        if cleanup(e) then e = nil else e.phase, e.retry = "failed", RETRY end
+    end
+    if e and e.phase == "release" and cleanup(e) then e = nil end
+    if e and e.phase == "failed" then
+        e.retry = e.retry - 1
+        local restored = cleanup(e)
+        if e.retry <= 0 then
+            if not restored then
+                forget_expired_layers(e, adapter, face)
+                restored = cleanup(e)
+            end
+            if not restored then
+                -- 部件引用可能已随重建失效；放掉目标骨骼，至少恢复源骨骼和动画层。
+                e.targets, e.tpose, e.tanimated = nil, nil, nil
+                restored = cleanup(e)
+            end
+            if restored then e = nil else e.retry = RETRY end
+        end
+    end
+    if e and (e.phase == "await" or e.phase == "hold") and not hold(e, addr) then e = nil end
+    if not e then
+        pre[addr] = nil
+        e = start(adapter, face, passed)
+        faces[addr] = e
+    end
+    if e.phase == "capture" then capture(e) end
+end
+
 function H.update(adapter, list, targets)
     if not adapter.expression_joints or not adapter.face_layers then
         H.status = "本游戏暂不支持禁用骨骼表情"
@@ -396,38 +445,12 @@ function H.update(adapter, list, targets)
     for _, face in ipairs(list) do
         local addr = face:get_address()
         seen[addr] = true
-        local passed = targets and targets[addr] or nil
-        local sig = targets_sig(passed)
-        local e = faces[addr]
-        if e and e.target_sig ~= sig then
-            -- 穿戴部件已重建：目标骨骼引用失效，先恢复源骨骼并重新采集。
-            e.targets, e.tpose, e.tanimated = nil, nil, nil
-            if cleanup(e) then e = nil else e.phase, e.retry = "failed", RETRY end
+        local ok, err = pcall(update_face, adapter, face, addr, targets)
+        if not ok then
+            local e = faces[addr]
+            if e then e.phase, e.retry = "failed", RETRY end
+            H.status = L.f("禁用骨骼表情出错：%s", tostring(err))
         end
-        if e and e.phase == "release" and cleanup(e) then e = nil end
-        if e and e.phase == "failed" then
-            e.retry = e.retry - 1
-            local restored = cleanup(e)
-            if e.retry <= 0 then
-                if not restored then
-                    forget_expired_layers(e, adapter, face)
-                    restored = cleanup(e)
-                end
-                if not restored then
-                    -- 部件引用可能已随重建失效；放掉目标骨骼，至少恢复源骨骼和动画层。
-                    e.targets, e.tpose, e.tanimated = nil, nil, nil
-                    restored = cleanup(e)
-                end
-                if restored then e = nil else e.retry = RETRY end
-            end
-        end
-        if e and (e.phase == "await" or e.phase == "hold") and not hold(e, addr) then e = nil end
-        if not e then
-            pre[addr] = nil
-            e = start(adapter, face, passed)
-            faces[addr] = e
-        end
-        if e.phase == "capture" then capture(e) end
     end
     for addr, e in pairs(faces) do
         if not seen[addr] then
@@ -437,6 +460,11 @@ function H.update(adapter, list, targets)
             faces[addr], pre[addr] = nil, nil
         end
     end
+end
+
+-- 不再写这张脸的骨骼，直接丢掉它的状态（这张脸正被引擎拆除，写回会碰到失效对象）
+function H.forget(addr)
+    faces[addr], pre[addr] = nil, nil
 end
 
 -- LateUpdateBehavior 的最终写回不重新读取信号，避免把中性姿势当作动画输入。

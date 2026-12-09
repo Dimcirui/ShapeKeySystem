@@ -120,6 +120,189 @@ check(#st.scene.rigs == 1 and #writes == n3, "rescan of the same mesh: no warm-u
 FC[52] = 0.008; ticks(1)
 check(math.abs(WEIGHTS[idx("blendShape1.JawOpen")] - 0.8) < 1e-6, "still writing right after rescan")
 
+-- periodic scan in gameplay: skipped while the hunter's parts are unchanged; an armour mesh whose
+-- channels load after the part appeared still rescans
+do
+    local Scene = require("ShapeKeySystem_Core.Scene")
+    local scans, real_scan = 0, Scene.scan
+    Scene.scan = function(...) scans = scans + 1; return real_scan(...) end
+    local period = st.settings.periodic_scan_sec
+    ROOT.get_address = function() return 0x2000 end   -- the skip compares the root's address
+    SKS.call("set_setting", { key = "periodic_scan_sec", value = 1 }); ticks(3)
+    scans = 0
+    -- 帧数固定（后面的测试按帧对齐），每帧等 13 毫秒，合计超过 1.3 秒
+    for _ = 1, 100 do
+        local t = os.clock() + 0.013
+        while os.clock() < t do end
+        ticks(1)
+    end
+    check(scans == 0, "periodic scan with unchanged hunter parts: skipped")
+    local m = ARMOR._mesh
+    local num = m.get_BlendShapeChannelNum
+    m.get_BlendShapeChannelNum = function() return 0 end
+    ticks(40)
+    m.get_BlendShapeChannelNum = num
+    ticks(40)
+    check(scans > 0 and #st.scene.rigs == 1, "an armour mesh without channels yet changes the signature and rescans")
+    SKS.call("set_setting", { key = "periodic_scan_sec", value = period }); ticks(3)
+    Scene.scan, ROOT.get_address = real_scan, nil
+end
+
+-- a rescan of the same face keeps its parameter handles; a drop binds again
+do
+    local binds, real_bind = 0, SKS.adapter.bind
+    local face = ROOT.get_Child()
+    face.get_address = function() return 0x2100 end   -- reuse is keyed by the face's address
+    SKS.call("rescan"); ticks(3)
+    SKS.adapter.bind = function(...) binds = binds + 1; return real_bind(...) end
+    SKS.call("rescan"); ticks(3)
+    check(binds == 0 and #st.scene.rigs == 1, "a rescan of the same face reuses its bound parameters")
+    FC[52] = 0.004; ticks(40)
+    check(math.abs(WEIGHTS[idx("blendShape1.JawOpen")] - 0.4) < 1e-6, "reused parameters still read the face")
+    SKS.on_rebuilt(); ticks(40)
+    check(binds > 0, "after the rigs are dropped the face is bound again")
+    SKS.adapter.bind, face.get_address = real_bind, nil
+    ticks(40)
+end
+
+-- a full collection only when references were taken since the last one
+do
+    local real, full = collectgarbage, 0
+    collectgarbage = function(what, ...) if what == "collect" then full = full + 1 end; return real(what, ...) end
+    ticks(40)
+    check(#st.scene.rigs == 1, "rigs before the release test")
+    SKS.on_segment(1); SKS.on_segment(2)
+    local first = full
+    ticks(40); SKS.on_segment(3)
+    collectgarbage = real
+    check(first == 1 and full == 2, "two releases with no scan between collect once; after a scan it collects again")
+    SKS.on_rebuilt(); ticks(40)
+end
+
+-- the other characters' scan and the hunter's never run in the same frame
+do
+    local Scene = require("ShapeKeySystem_Core.Scene")
+    local AI = require("ShapeKeySystem_Core.ActorInstances")
+    local real, tick_no, kinds, both = Scene.scan, 0, {}, 0
+    Scene.scan = function(opts)
+        local k = opts.faces and "actors" or "hunter"
+        kinds[tick_no] = kinds[tick_no] or {}
+        kinds[tick_no][k] = true
+        return real(opts)
+    end
+    SKS.on_rebuilt(); AI.refresh_soon()
+    local actors_seen, hunter_seen = false, false
+    for i = 1, 80 do
+        tick_no = i; ticks(1)
+        local k = kinds[i]
+        if k then
+            if k.actors and k.hunter then both = both + 1 end
+            actors_seen, hunter_seen = actors_seen or k.actors, hunter_seen or k.hunter
+        end
+    end
+    Scene.scan = real
+    check(actors_seen and hunter_seen and both == 0, "the hunter scan waits a frame when other characters were scanned in that frame")
+end
+
+-- binding files read during one scan are reused by the next scans for a while; a rescan reads again
+do
+    local Presets = require("ShapeKeySystem_Core.Presets")
+    local U = require("ShapeKeySystem_Core.Util")
+    local real, reads = U.load_json, 0
+    U.load_json = function(...) reads = reads + 1; return real(...) end
+    Presets.forget_files()
+    local function lookup() Presets.begin_batch(); Presets.resolve_binding("ch03_012_0012"); Presets.end_batch() end
+    lookup(); local first = reads
+    lookup(); local again = reads - first
+    Presets.resolve_binding("ch03_012_0012"); local outside = reads - first
+    SKS.call("rescan"); lookup(); local after = reads - first - outside
+    U.load_json = real
+    check(first > 0 and again == 0 and outside > 0 and after > 0,
+        "a second scan reuses the binding files read; reads outside a scan and after a rescan go to disk")
+end
+
+-- after a release, other characters that scanned just before the hunter's rescan are not scanned again
+do
+    local Scene = require("ShapeKeySystem_Core.Scene")
+    local AI = require("ShapeKeySystem_Core.ActorInstances")
+    local real, events = Scene.scan, {}
+    ticks(40)
+    Scene.scan = function(opts) events[#events + 1] = opts.faces and "actors" or "hunter"; return real(opts) end
+    SKS.on_rebuilt()
+    for i = 1, 60 do
+        if i == 13 then AI.refresh_soon() end   -- the other characters' scan lands just before the hunter's
+        ticks(1)
+    end
+    Scene.scan = real
+    local after_hunter = 0
+    for k, e in ipairs(events) do
+        if e == "hunter" then for j = k + 1, #events do if events[j] == "actors" then after_hunter = after_hunter + 1 end end; break end
+    end
+    check(#events >= 2 and after_hunter == 0, "after a release the other characters are not scanned again after the hunter's rescan")
+end
+
+-- with channel names from the engine, scanning other characters builds no name hash table
+do
+    local NH = require("ShapeKeySystem_Core.NameHash")
+    local AI = require("ShapeKeySystem_Core.ActorInstances")
+    local Labels = require("ShapeKeySystem_Core.Labels")
+    local real, built, names = NH.table, 0, Labels.names
+    NH.table = function(...) built = built + 1; return real(...) end
+    Labels.names = { table.unpack(names) }   -- a new list: the cached table is out of date
+    AI.refresh_soon(); ticks(70)
+    NH.table, Labels.names = real, names
+    check(built == 0, "other characters' scan hashes no names when the engine names channels")
+end
+
+-- performance mode: the cheaper of the user's value and the mode's, the user's settings unchanged
+do
+    local se = st.settings
+    local user = { se.periodic_scan_sec, se.write_epsilon, se.actor_expression_interval, se.scene_search_always }
+    SKS.call("set_setting", { key = "performance_mode", value = true }); ticks(1)
+    local e = se.effective
+    check(se.performance_mode == true and e.periodic_scan_sec == 30 and e.write_epsilon == 0.003
+        and e.actor_expression_interval == 2 and e.scene_search_always == false,
+        "performance mode: 30 s rescans, epsilon 0.003, other characters every 2 frames, no scene search")
+    check(se.periodic_scan_sec == user[1] and se.write_epsilon == user[2], "performance mode keeps the user's own settings")
+    SKS.call("set_setting", { key = "periodic_scan_sec", value = 0 })
+    SKS.call("set_setting", { key = "write_epsilon", value = 0.01 }); ticks(1)
+    check(se.effective.periodic_scan_sec == nil and se.effective.write_epsilon == nil,
+        "a cheaper value of the user's stays in effect")
+    SKS.call("set_setting", { key = "performance_mode", value = false }); ticks(1)
+    check(next(se.effective) == nil, "performance mode off: the user's settings again")
+    SKS.call("set_setting", { key = "periodic_scan_sec", value = user[1] })
+    SKS.call("set_setting", { key = "write_epsilon", value = user[2] }); ticks(3)
+    check(se.npc_distance == 20 and se.npc_offscreen_pause == true, "other characters pause beyond 20 m and off screen by default")
+end
+
+-- in gameplay a copy of the hunter whose parts change is retired alone: the master keeps writing
+do
+    local Trail = require("ShapeKeySystem_Core.Trail")
+    local trail, event = {}, Trail.event
+    Trail.event = function(fmt, ...) trail[#trail + 1] = select("#", ...) > 0 and string.format(fmt, ...) or fmt end
+    COPY_ON = true; SKS.call("rescan"); ticks(40)
+    check(#st.scene.rigs == 2, "gameplay scene search finds the hunter copy")
+    local scene_list = SCENE:call("findComponents", "via.motion.Motion")
+    local cface = scene_list:call("GetValue", 0):call("get_GameObject"):call("get_Transform")
+    local copy_armor = cface:get_Next()
+    local name = copy_armor._name
+    copy_armor._name = "ch03_012_0013"
+    trail = {}; ticks(31)
+    local retired, dropped = false, false
+    for _, l in ipairs(trail) do
+        if l:find("retired rig", 1, true) == 1 then retired = true end
+        if l:find("released rigs", 1, true) == 1 then dropped = true end
+    end
+    check(retired and not dropped, "the changed copy is retired alone, the rigs are not dropped")
+    local n = #writes; FC[52] = 0.006; ticks(1)
+    check(#writes > n and math.abs(WEIGHTS[idx("blendShape1.JawOpen")] - 0.6) < 1e-6, "the master hunter keeps writing right away")
+    ticks(30)
+    check(#st.scene.rigs == 2, "the retired copy comes back with the next scan")
+    copy_armor._name, COPY_ON = name, false
+    SKS.call("rescan"); ticks(40)
+    Trail.event = event
+end
+
 -- cutscene with cutscene_drive off: the gate pauses nothing, the master hunter stays driven
 check(st.settings.cutscene_drive == true, "cutscene_drive defaults to on")
 SKS.call("set_setting", { key = "cutscene_drive", value = false })
@@ -437,7 +620,7 @@ local warned = false
 for _, n in ipairs(st.runtime.notices) do if n.text:find("指纹") then warned = true end end
 check(warned, "stale mod binding reported once")
 dump("mods\\" .. M .. "\\ch03_012_0012.json", { schema = "sks.binding/1", profile = "My Test", fingerprints = { ch03_012_0014 = st.scene.parts[1].fingerprint } })
-SKS.call("rescan"); ticks(3)
+SKS.call("rescan"); ticks(4)   -- 其他角色同一帧也重扫时，猎人的扫描晚一帧
 check(st.presets.binding and st.presets.binding.hit == "mods/" .. M .. "/ch03_012_0012.json", "matching fingerprint: mod binding used")
 dump("mods\\" .. M .. "\\ch03_012_0012.json", { deleted = true })
 ARMOR._name = "ch03_012_0012"; ticks(130)
@@ -593,7 +776,8 @@ local c2 = #writes; FC[1] = 0.004; ticks(10)
 check(#writes == c2, "unload: released")
 DEMO.busy = false; DEMO.load = true; ticks(5)
 check(#writes > c2, "end-of-cutscene load: the master hunter resumes right away")
-DEMO.load = false; COPY_ON = false; ticks(130)
+-- 游戏里过场之后先是"玩家未装配"再回到稳定：按这个顺序走，不靠帧号碰巧对齐
+DEMO.load = false; COPY_ON = false; SETUP = false; ticks(12); SETUP = true; ticks(130)
 check(math.abs(WEIGHTS[s_close] - 0.4) < 1e-6 and #st.scene.rigs == 1, "gameplay again, master player only")
 -- cutscene without a segment hook: playback start counts as the segment start
 DEMO.busy = true; COPY_ON = true; FC[1] = 0.007; ticks(120)
@@ -646,6 +830,20 @@ do
     found = false
     for _, l in ipairs(trail) do if l == "primary parts: Player_Face ch03_024_0013" then found = true end end
     check(found, "a scan after a part change trails the primary parts")
+    -- 接连两次部件变化：第二次丢弃照常立即进行，快速重扫推迟到 SETTLE_FRAMES 之后
+    local function count(text)
+        local n = 0
+        for _, l in ipairs(trail) do if l:find(text, 1, true) == 1 then n = n + 1 end end
+        return n
+    end
+    ticks(40)
+    ARMOR._name = "ch03_024_0014"; ticks(10)
+    ARMOR._name = "ch03_024_0015"; trail = {}; ticks(8)
+    local early = count("scan:")
+    check(count("released rigs") == 1 and early == 0,
+        "a second part change soon after the first drops at once and holds the quick rescan (" .. early .. " scans)")
+    ticks(20)
+    check(count("scan:") == 1, "the held rescan runs once after the settle frames (" .. count("scan:") .. " scans)")
     ARMOR._name = "ch03_012_0012"; ticks(130)
     trail = {}
     SKS.call("set_master_gain", { value = 0.5 }); ticks(70)

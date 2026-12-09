@@ -806,4 +806,21 @@ local reset_targets_ok = pcall(CB.reset)
 check(reset_targets_ok and not H.active() and near(rs_joint.pos.y, 3.025) and rs_face.layers[1].rate == 1.0,
     "script reset restores the copied target pose and layer rates")
 
+-- 一张脸出错只影响它自己：另一张脸照常固定，出错的脸进入失败重试而不是抛给调用方
+H.release(true)
+local good, bad = fake_face(0x301, { 1.0 }), fake_face(0x302, { 1.0 })
+for _ = 1, 12 do frame({ good, bad }) end
+check(not H.capturing(), "two faces reach hold")
+local jb = bad.joints[1].joint
+jb.get_LocalPosition = function() error("模拟骨骼已失效") end
+local before = good.writes or 0
+local ok_update = pcall(frame, { good, bad })
+check(ok_update and (good.writes or 0) > before, "a failing face does not stop the other face's hold")
+check(H.status:find("模拟骨骼已失效", 1, true) ~= nil, "the failure is reported in the status")
+local bad_writes = bad.writes or 0
+H.forget(0x302)
+pcall(frame, { good })
+check((bad.writes or 0) == bad_writes, "a forgotten face is not written back")
+H.release(true)
+
 print("HOLD FAILS:", hf)

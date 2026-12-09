@@ -29,6 +29,7 @@ local Mocap   = require("ShapeKeySystem_Core.Mocap")
 local Drivers = require("ShapeKeySystem_Core.Drivers")
 local Export  = require("ShapeKeySystem_Core.Export")
 local Actors  = require("ShapeKeySystem_Core.Actors")
+local ActorView = require("ShapeKeySystem_Core.ActorView")
 local FaceHold = require("ShapeKeySystem_Core.FaceHold")
 
 local Version = require("ShapeKeySystem_Core.Version")
@@ -62,6 +63,10 @@ local DEFAULTS = {
     expression_enabled = true,
     -- 表情每 N 帧读取和计算一次（主角色 / 其他角色），其余帧沿用上次的权重
     expression_interval = 1, actor_expression_interval = 1,
+    -- 游戏中超过这个距离（米，0 = 不限）或在画面外的其他角色暂停表情更新，过场不受影响
+    npc_distance = 20, npc_offscreen_pause = true,
+    -- 性能模式：定期重扫、全场景搜索、写入阈值和其他角色表情间隔改用更省的值（PERF_MODE）
+    performance_mode = false,
     -- hold the face's expression bones at the neutral pose so only the shape keys show expression
     hold_face_bones = false,
     -- sculpt slider upper end, for every key (1 = the authored shape; 2 = exaggerated)
@@ -96,6 +101,16 @@ local function merge(dst, src)
 end
 
 local cfg = U.copy(DEFAULTS)
+
+-- 性能模式下每项取用户设置和这里的值中更省的一个，用户的设置本身不改。定期重扫 0（关闭）已是最省。
+local PERF_MODE = { periodic_scan_sec = 30, write_epsilon = 0.003, actor_expression_interval = 2 }
+local function eff(key)
+    local v = cfg[key]
+    if not cfg.performance_mode then return v end
+    if key == "scene_search_always" then return false end
+    if key == "periodic_scan_sec" and v == 0 then return 0 end
+    return math.max(v, PERF_MODE[key])
+end
 local legacy_gains = nil
 
 local hotkey_migrated_now = false
@@ -287,6 +302,12 @@ local MENU_SCAN_FRAMES = 180
 local QUICK_RESCAN = 2
 
 local function drop_rigs(reason, rescan_after)
+    -- 角色接连卸载时（离开据点、换装），每次快速重扫都会被下一个卸载打断：相隔不到 SETTLE_FRAMES
+    -- 的快速重扫合并成一次，等到最后一次丢弃之后 SETTLE_FRAMES 帧。丢弃本身照常立即进行。
+    if rescan_after == QUICK_RESCAN then
+        if C.quick_drop_at and C.frame - C.quick_drop_at < Guard.SETTLE_FRAMES then rescan_after = Guard.SETTLE_FRAMES end
+        C.quick_drop_at = C.frame
+    end
     C.scan_force = true
     Scene.clear_channel_cache()
     ActorInstances.release(reason)
@@ -305,6 +326,7 @@ local function drop_rigs(reason, rescan_after)
     Sculpt.clear_targets()
     Cnd.reset()
     Scene.no_targets = {}
+    Scene.forget_search()
     Mocap.drop_refs()
     if SKS.adapter and SKS.adapter.face_mirror then SKS.adapter.face_mirror.drop_refs() end
     FaceHold.release(true)
@@ -316,6 +338,37 @@ local function drop_rigs(reason, rescan_after)
     end
 end
 
+-- 稳定游戏中，猎人以外的一个角色（预览或场景里的副本）失效时只放掉它自己：不再写它的网格和骨骼，
+-- 其余角色照常驱动，稍后重扫一次。它的网格与别的角色共用、或是第一个（信号来源）时返回 false，
+-- 由调用方照旧全部丢弃。
+local function retire_rig(i, why)
+    local rig = C.rigs[i]
+    if i == 1 or not rig or rig.primary or C.last_gate ~= "stable" or C.menu or C.preview_open
+        or C.cs_scene_search then return false end
+    local meshes = {}
+    for _, t in ipairs(rig.targets) do meshes[t.mesh] = true end
+    for _, p in ipairs(rig.parts or {}) do meshes[p.mesh] = true end
+    for j, other in ipairs(C.rigs) do
+        if j ~= i then
+            if other.face == rig.face then return false end
+            for _, t in ipairs(other.targets) do if meshes[t.mesh] then return false end end
+        end
+    end
+    table.remove(C.rigs, i)
+    for k = #C.instances, 1, -1 do
+        if meshes[C.instances[k].mesh] then table.remove(C.instances, k) end
+    end
+    Sculpt.forget_meshes(meshes)
+    for k = #C.pending_zero, 1, -1 do
+        if meshes[C.pending_zero[k].mesh] then table.remove(C.pending_zero, k) end
+    end
+    local ok, addr = pcall(rig.face.get_address, rig.face)
+    if ok and addr then FaceHold.forget(addr) end
+    Trail.event("retired rig %s", why)
+    request_rescan(Guard.SETTLE_FRAMES)
+    return true
+end
+
 -- raw channel handles (the adapter's bind) / eye use per rig, limited to the channels its meshes
 -- actually have
 local function bind_raw(face, keys)
@@ -324,24 +377,35 @@ local function bind_raw(face, keys)
     return bind(face, keys)
 end
 
-local function refresh_rig_params()
+-- reuse (optional): face address -> rig of the previous scan. Its handles are reused when the
+-- same face reads the same parameters: that rig was driven every frame since, no teardown dropped it.
+local function refresh_rig_params(reuse)
     local prog = C.prog
     if not prog then return end
     for _, rig in ipairs(C.rigs) do
         local slots = {}
         for _, t in ipairs(rig.targets) do for k = 1, t.count do slots[t.slots[k]] = true end end
         local params, eyes = Profile.needs(prog, slots)
-        local n
-        rig.params, n = bind_raw(rig.face, params)
-        rig.use_eyes = eyes
+        local union
         if rig.primary then
-            local union, seen = {}, {}
+            local seen = {}
+            union = {}
             for _, list in ipairs({ C.dict_params, params }) do
                 for _, p in ipairs(list) do if not seen[p] then seen[p] = true; union[#union + 1] = p end end
             end
-            rig.dict_params = bind_raw(rig.face, union)
         end
-        rig.n_reads = (n or 0) + (eyes and 2 or 0)
+        local key = table.concat(params, ",") .. "|" .. (union and table.concat(union, ",") or "")
+        local ok, addr = pcall(rig.face.get_address, rig.face)
+        local old = reuse and ok and reuse[addr]
+        if old and old.params_key == key and old.psig == rig.psig and old.primary == rig.primary then
+            rig.params, rig.dict_params, rig.n_bound = old.params, old.dict_params, old.n_bound
+        else
+            rig.params, rig.n_bound = bind_raw(rig.face, params)
+            if union then rig.dict_params = bind_raw(rig.face, union) end
+        end
+        rig.params_key = key
+        rig.use_eyes = eyes
+        rig.n_reads = (rig.n_bound or 0) + (eyes and 2 or 0)
     end
 end
 
@@ -387,7 +451,14 @@ local function build_settings_state()
     local st = state.settings
     for _, k in ipairs({ "hotkey", "hotkey_combo", "hotkey_mod", "ui_scale", "language", "scene_search_always", "periodic_scan_sec",
                          "write_epsilon", "clamp", "cutscene_drive", "sculpt_max", "face_style", "ui_backend",
-                         "translate_keys", "expression_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input" }) do st[k] = cfg[k] end
+                         "translate_keys", "expression_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input",
+                         "npc_distance", "npc_offscreen_pause", "performance_mode" }) do st[k] = cfg[k] end
+    -- 性能模式下实际生效的值（与用户设置不同的项）
+    local effective = {}
+    for _, k in ipairs({ "periodic_scan_sec", "scene_search_always", "write_epsilon", "actor_expression_interval" }) do
+        if eff(k) ~= cfg[k] then effective[k] = eff(k) end
+    end
+    st.effective = effective
     st.hold_available = SKS.adapter.expression_joints ~= nil and SKS.adapter.face_layers ~= nil
     st.hold_status = FaceHold.status
     st.scene_search_available = SKS.adapter.scene_search ~= false
@@ -1280,7 +1351,7 @@ local function scan_full()
     local scan_copies = C.preview_open or C.menu or C.cs_scene_search
     -- NPC 的脸可以只有一个映射通道。猎人的全场景扫描仍要求三项匹配。
     local min_hits = Scene.override and SKS.adapter.primary_scene_face and 1 or 3
-    local res = Scene.scan({ index = C.index, scene_search = scan_copies or cfg.scene_search_always, min_hits = min_hits,
+    local res = Scene.scan({ index = C.index, scene_search = scan_copies or eff("scene_search_always"), min_hits = min_hits,
                              known = (not Writer.M_CNAME or SKS.adapter.hash_names) and known_names() or nil })
     if cfg.enabled and SKS.adapter.prepare_parts then SKS.adapter.prepare_parts(res.instances or res.parts) end
     -- 扫描分段：查找部件 / 记录部件路径 / 场景其余部分；状态重建在函数末尾记录
@@ -1308,11 +1379,16 @@ local function scan_full()
     local worn = res.parts
     -- 大集会所的 NPC 也可能穿带形态键的猎人装备。只有预览或过场缺少玩家部件时才从场景取套装。
     if SKS.adapter.id == "mhwilds" and (#res.primary_parts > 0 or not scan_copies) then worn = res.primary_parts end
+    local reuse = {}
+    for _, r in ipairs(C.rigs) do
+        local ok, addr = pcall(r.face.get_address, r.face)
+        if ok and addr then reuse[addr] = r end
+    end
     C.rigs, C.parts, C.sig, C.mesh_name_of = res.rigs, worn, res.sig, res.mesh_name_of
     C.instances = res.instances or res.parts
-    refresh_rig_params()
+    refresh_rig_params(reuse)
     -- menus spawn their preview hunters late: look again every 3 s there
-    C.next_periodic = C.frame + (C.menu and MENU_SCAN_FRAMES or max(1, cfg.periodic_scan_sec) * 60)
+    C.next_periodic = C.frame + (C.menu and MENU_SCAN_FRAMES or max(1, eff("periodic_scan_sec")) * 60)
     prof.scan = prof.scan + res.ms / 1000
     local sc = state.scene
     sc.last_scan = { time = os.time(), ms = res.ms, faces = res.faces, cached_skip = res.skipped, preview = C.preview_open }
@@ -1427,24 +1503,34 @@ end
 local function do_scan()
     local A = SKS.adapter
     if not C.prog then return end
-    if A.inspect_before_scan and not C.scan_force and #C.rigs > 0 then
+    -- inspect_gameplay_only: menus, previews and cutscene searches find faces outside the primary
+    -- root, so there the root's signature cannot tell that nothing changed
+    local copies = A.inspect_gameplay_only and (C.menu or C.preview_open or C.cs_scene_search)
+    if A.inspect_before_scan and not copies and not C.scan_force and #C.rigs > 0 then
         local root = Scene.primary_root()
         local addr = root_address(root)
         local same = addr ~= nil and addr == C.scan_root_addr and Scene.children_signature(root) == C.sig
         if same and cfg.enabled and A.prepare_parts then A.prepare_parts(C.instances) end
         if same then
-            C.next_periodic_at = clock() + (C.menu and 3 or max(1, cfg.periodic_scan_sec))
+            C.next_periodic_at = clock() + (C.menu and 3 or max(1, eff("periodic_scan_sec")))
             return
         end
     end
+    local released = C.scan_force
     C.scan_force = false
     Presets.begin_batch()
     local ok, err = pcall(scan_full)
     Presets.end_batch()
     if not ok then C.scan_force = true; error(err) end
+    -- what made this scan run (an edited binding, a setting, a rebuild) may concern the other
+    -- characters too: their next scan runs in full. After a release they were released as well and
+    -- have just scanned again (this frame or the last two): a second scan would find the same.
+    if not (released and ActorInstances.scanned_frame and C.frame - ActorInstances.scanned_frame <= 2) then
+        ActorInstances.refresh_soon()
+    end
     local root = Scene.primary_root()
     C.scan_root_addr = root_address(root)
-    C.next_periodic_at = clock() + (C.menu and 3 or max(1, cfg.periodic_scan_sec))
+    C.next_periodic_at = clock() + (C.menu and 3 or max(1, eff("periodic_scan_sec")))
 end
 
 -- ---------------------------------------------------------------- per frame
@@ -1545,7 +1631,7 @@ local function drive(rig, primary, index)
         if Ext.any() then ext_skip = Ext.apply(prog, C.resolve_slot, out) end
     end
     local t2 = timer()
-    local eps = cfg.write_epsilon
+    local eps = eff("write_epsilon")
     local bad
     for _, t in ipairs(rig.targets) do
         if t.stable >= Guard.STABLE_FRAMES then
@@ -1626,14 +1712,15 @@ end
 
 -- a non-primary rig (preview / save select / cutscene character) whose parent's children changed:
 -- its parts are being rebuilt or torn down
+-- the index of the first rig whose parent's children changed, or nil
 local function parents_changed()
-    for _, r in ipairs(C.rigs) do
+    for i, r in ipairs(C.rigs) do
         if not r.primary and r.parent then
             local ok, sig = pcall(Scene.runtime_signature, r.parent)
-            if not ok or sig ~= r.psig then return true end
+            if not ok or sig ~= r.psig then return i end
         end
     end
-    return false
+    return nil
 end
 
 local function cs_end()
@@ -1719,6 +1806,19 @@ local function wanted_conditions()
     return cond_wanted
 end
 
+-- ActorInstances 的选项：同一张表逐帧更新标量。调参和名字表以函数传入，只在其他角色扫描时求值，
+-- 不再每帧复制眼部设置。
+-- 引擎能直接给出通道名时（荒野）不建名字哈希表：首次建表要把所有已知名字哈希一遍
+local actor_opts = { tuning = function() return fallback_tuning() end,
+    known = function() return (not Writer.M_CNAME or SKS.adapter.hash_names) and known_names() or nil end }
+local actor_now = 0
+local function player_root() return SKS.adapter.primary_root and SKS.adapter.primary_root() end
+-- 玩家自己的角色（编辑 NPC 时它在其他角色里）从不暂停
+local function actor_paused(rig)
+    if rig.actor ~= nil and rig.actor == Actors.player then return false end
+    return ActorView.paused(rig, actor_now, player_root)
+end
+
 local function tick()
     local section = timer()
     -- 分段计时：调试页的细分耗时，各段互不重叠
@@ -1798,11 +1898,15 @@ local function tick()
         C.actors_at = f + 60
         refresh_actors()
     end
-    local fallback_expression, fallback_eyes = fallback_tuning()
-    ActorInstances.tick(f, { enabled = cfg.enabled and actors_ready, cutscene_drive = cfg.cutscene_drive,
-        profile = cfg.profile, expression = fallback_expression, eyes = fallback_eyes,
-        expression_enabled = cfg.expression_enabled, expression_interval = cfg.actor_expression_interval,
-        inv_full = C.inv_full, clamp = cfg.clamp, epsilon = cfg.write_epsilon, known = known_names() })
+    lap("actor_list")
+    local o = actor_opts
+    o.enabled, o.cutscene_drive, o.profile = cfg.enabled and actors_ready, cfg.cutscene_drive, cfg.profile
+    o.expression_enabled, o.expression_interval = cfg.expression_enabled, eff("actor_expression_interval")
+    o.inv_full, o.clamp, o.epsilon = C.inv_full, cfg.clamp, eff("write_epsilon")
+    ActorView.distance, ActorView.offscreen = cfg.npc_distance, cfg.npc_offscreen_pause
+    actor_now = clock()
+    o.paused = (C.last_gate == "stable" and not C.menu and not C.preview_open) and actor_paused or nil
+    ActorInstances.tick(f, o)
     lap("actors")
     -- menu mode (player not set up: title screen, save select, loading) drives whatever hunters
     -- the scene holds; entering or leaving it lets go of everything (the player is being built)
@@ -1832,10 +1936,13 @@ local function tick()
     end
     -- parts changed (load screen, equipment): stop touching the old meshes at once
     local now_sig = (f % 5 == 0 and #C.rigs > 0) and Scene.runtime_signature(Scene.primary_root()) or nil
+    local changed_rig = (f % 30 == 15 and #C.rigs > 0) and parents_changed() or nil
     if now_sig and now_sig ~= C.sig then
         drop_rigs("hunter parts changed (" .. Scene.signature_diff(C.sig, now_sig) .. ")", QUICK_RESCAN)
-    elseif f % 30 == 15 and #C.rigs > 0 and parents_changed() then
-        drop_rigs("preview hunter changed", QUICK_RESCAN)
+    elseif changed_rig then
+        if not retire_rig(changed_rig, C.rigs[changed_rig].label .. ": parts changed") then
+            drop_rigs("preview hunter changed", QUICK_RESCAN)
+        end
     elseif f % 30 == 0 and #C.rigs == 0 and #C.scan_at == 0 and Scene.runtime_signature(Scene.primary_root()) ~= C.sig then
         request_rescan(Guard.SETTLE_FRAMES)
     end
@@ -1845,9 +1952,12 @@ local function tick()
     end
     local periodic = SKS.adapter.inspect_before_scan and now >= (C.next_periodic_at or 0)
         or not SKS.adapter.inspect_before_scan and f >= C.next_periodic
-    if due or ((C.menu or cfg.periodic_scan_sec > 0) and periodic) then
+    if due or ((C.menu or eff("periodic_scan_sec") > 0) and periodic) then
         if C.scan_after_frame and f < C.scan_after_frame then
             C.scan_at = {C.scan_after_frame}
+        elseif ActorInstances.scanned_frame == f then
+            -- 其他角色这一帧刚扫描过：猎人的扫描挪到下一帧，两次扫描不叠在同一帧
+            C.scan_at[#C.scan_at + 1] = f + 1
         else C.scan_after_frame = nil; do_scan() end
     end
     if C.probe_pending then
@@ -1893,12 +2003,19 @@ local function tick()
         -- while the face bones' neutral pose is captured fcParam reads 0: the meshes keep last
         -- frame's weights instead
         if not FaceHold.capturing() then
-            for i, rig in ipairs(C.rigs) do
+            local i = 1
+            while C.rigs[i] do
+                local rig = C.rigs[i]
                 local ok, err = pcall(drive, rig, i == 1, i)
                 if not ok or err then
-                    drop_rigs(string.format("%s: %s", rig.label, tostring(err)), QUICK_RESCAN)
-                    break
+                    if retire_rig(i, string.format("%s: %s", rig.label, tostring(err))) then
+                        i = i - 1
+                    else
+                        drop_rigs(string.format("%s: %s", rig.label, tostring(err)), QUICK_RESCAN)
+                        break
+                    end
                 end
+                i = i + 1
             end
         end
         update_live()
@@ -1907,7 +2024,7 @@ local function tick()
     -- sculpt layer: lazy static weights on the channels the profile does not drive
     if cfg.enabled and #Sculpt.K.targets > 0 then
         local t0 = timer()
-        local ok, w, err = pcall(Sculpt.tick, C.edit_mode, C.preview, cfg.write_epsilon)
+        local ok, w, err = pcall(Sculpt.tick, C.edit_mode, C.preview, eff("write_epsilon"))
         if not ok or err then
             drop_rigs("sculpt: " .. tostring(ok and err or w), QUICK_RESCAN)
         else
@@ -1943,9 +2060,10 @@ local function update_hold()
     if state.settings.hold_status ~= FaceHold.status then build_settings_state() end
 end
 
--- 只读诊断固定姿势与最终渲染骨架，采样数由 FaceHold 限制。
+-- 只读诊断固定姿势与最终渲染骨架，采样数由 FaceHold 限制。每次遍历全部面部骨并写日志，
+-- 只在调试面板勾选审计日志时运行（cmds.hold_audit，不存入设置）。
 function SKS.audit_face_hold(stage)
-    if cfg.enabled and cfg.hold_face_bones then FaceHold.audit(C.rigs, stage) end
+    if state.debug.hold_audit and cfg.enabled and cfg.hold_face_bones then FaceHold.audit(C.rigs, stage) end
 end
 
 -- 在动画求值前撤销上次骨骼固定，并重新应用采集静音；不在这里写形态键。
@@ -2025,6 +2143,7 @@ local SETTING_TYPES = {
     ui_backend = "string", translate_keys = "boolean",
     expression_enabled = "boolean", hold_face_bones = "boolean",
     expression_interval = { 1, 4 }, actor_expression_interval = { 1, 4 },
+    npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", performance_mode = "boolean",
     font_scale = { 0.8, 1.6 }, block_input = "boolean",
     hotkey_combo = "boolean", hotkey_mod = "string",
 }
@@ -2045,7 +2164,7 @@ function cmds.set_setting(a)
     if a.key == "expression_interval" or a.key == "actor_expression_interval" then v = math.floor(v + 0.5) end
     if a.key == "window" then v = { x = tonumber(v.x) or 0, y = tonumber(v.y) or 0, w = tonumber(v.w) or 900, h = tonumber(v.h) or 640 } end
     cfg[a.key] = v
-    if a.key == "scene_search_always" or a.key == "periodic_scan_sec" then request_rescan(1) end
+    if a.key == "scene_search_always" or a.key == "periodic_scan_sec" or a.key == "performance_mode" then request_rescan(1) end
     if a.key == "sculpt_max" then cfg.sculpt_max = Sculpt.set_max(v); build_sculpt_state() end
     if a.key == "hold_face_bones" and not v then FaceHold.release(); FaceHold.status = "" end
     if a.key == "translate_keys" or a.key == "language" then
@@ -2055,10 +2174,17 @@ function cmds.set_setting(a)
     return true
 end
 
+function cmds.hold_audit(a)
+    state.debug.hold_audit = type(a) == "table" and a.on == true
+    bump("debug")
+    return true
+end
+
 function cmds.rescan()
     -- 显式重扫同时丢掉骨骼引用，同地址重建的模型也须重新采集中性姿势。
     FaceHold.release(true)
     Scene.clear_channel_cache()
+    Presets.forget_files()
     request_rescan(1)
     return true
 end

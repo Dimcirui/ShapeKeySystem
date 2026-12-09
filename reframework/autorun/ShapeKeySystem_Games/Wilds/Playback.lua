@@ -57,7 +57,11 @@ function A.face_parts(face)
 end
 
 -- 录制器每次采样都重新登记；超过 1 秒没有登记就停止读取，录制结束后不再逐帧调用引擎。
-function A.watch(target) watched = target end
+local install_hook
+function A.watch(target)
+    if target and install_hook then install_hook() end
+    watched = target
+end
 
 local function read_watched(w, layer)
     local raw = {}
@@ -98,6 +102,7 @@ end
 
 -- 全部参数索引、关节和基线校验通过后才建立会话，不在连接阶段写入。
 function A.connect(clip)
+    if install_hook then install_hook() end
     assert(clip.track ~= "raw" or A.hook_ready, "荒野面部动画回调不可用，无法重播 raw")
     local face, controller, layer = locate()
     assert(face, "请进入存档，在主猎人正常游戏时播放录制")
@@ -157,7 +162,8 @@ function A.stop(restore)
     return true
 end
 
--- 仅在所选适配器加载时安装；线程局部标记将 pre/post 钩子限定到会话控制器和动画层。
+-- 仅在所选适配器加载时接入。面部动画钩子每帧对所有角色的面部都会进入 Lua，所以等第一次录制
+-- 或播放（watch / connect）时才装；线程局部标记将 pre/post 钩子限定到会话控制器和动画层。
 function A.attach(cb)
     callbacks = cb
     if installed then return end
@@ -167,6 +173,8 @@ function A.attach(cb)
     re.on_pre_application_entry("UpdateMotion", function() callbacks.tick(true) end)
     local method = facial and facial:get_method("updateAfterMotion(via.motion.Motion, via.motion.TreeLayer)")
     if not method or not thread or not thread.get_hook_storage then A.hook_ready = false; return end
+    A.hook_ready = true
+    local hooked = false
     local function inject()
         if not session then return end
         local ok, err = pcall(function()
@@ -176,30 +184,34 @@ function A.attach(cb)
         end)
         if not ok then callbacks.fail(tostring(err)) end
     end
-    local ok, err = pcall(sdk.hook, method, function(args)
-        local storage = thread.get_hook_storage()
-        storage.sks_playback_target = false
-        local w = watched
-        if w and clock() - w.touched > 1 then watched, w = nil, nil end
-        if not session and not w then return end
-        local ok_target, actor, layer_addr, layer = pcall(function()
-            local actor, layer = sdk.to_managed_object(args[2]), sdk.to_managed_object(args[4])
-            if actor and layer then return actor:get_address(), layer:get_address(), layer end
+    install_hook = function()
+        if hooked then return end
+        hooked = true
+        local ok, err = pcall(sdk.hook, method, function(args)
+            local storage = thread.get_hook_storage()
+            storage.sks_playback_target = false
+            local w = watched
+            if w and clock() - w.touched > 1 then watched, w = nil, nil end
+            if not session and not w then return end
+            local ok_target, actor, layer_addr, layer = pcall(function()
+                local actor, layer = sdk.to_managed_object(args[2]), sdk.to_managed_object(args[4])
+                if actor and layer then return actor:get_address(), layer:get_address(), layer end
+            end)
+            if not ok_target or not actor then return end
+            -- 先于注入读取，录到的是动画本身给出的输入
+            if w and actor == w.controller_addr and layer_addr == w.layer_addr then
+                local read_ok, read_err = pcall(read_watched, w, layer)
+                if not read_ok then w.error = tostring(read_err) end
+            end
+            if session and actor == session.controller_addr and layer_addr == session.layer_addr then
+                storage.sks_playback_target = true; inject()
+            end
+        end, function(retval)
+            if thread.get_hook_storage().sks_playback_target then inject() end
+            return retval
         end)
-        if not ok_target or not actor then return end
-        -- 先于注入读取，录到的是动画本身给出的输入
-        if w and actor == w.controller_addr and layer_addr == w.layer_addr then
-            local read_ok, read_err = pcall(read_watched, w, layer)
-            if not read_ok then w.error = tostring(read_err) end
-        end
-        if session and actor == session.controller_addr and layer_addr == session.layer_addr then
-            storage.sks_playback_target = true; inject()
-        end
-    end, function(retval)
-        if thread.get_hook_storage().sks_playback_target then inject() end
-        return retval
-    end)
-    A.hook_ready, A.hook_error = ok, ok and nil or tostring(err)
+        A.hook_ready, A.hook_error = ok, ok and nil or tostring(err)
+    end
 end
 
 function A.healthy(track)

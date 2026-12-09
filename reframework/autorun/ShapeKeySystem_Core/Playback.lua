@@ -207,11 +207,9 @@ function R.inject()
     if clip and clip.track == "raw" and values then adapter.inject(values) end
 end
 
--- 由游戏更新回调调用；推进或注入失败时停止会话并保留错误原因。
-function R.tick(inject)
-    if not adapter then return end
-    local tick_start = clock()
-    local ok, err = pcall(function()
+-- 每帧调用，不建闭包；没有待处理的命令时不换新队列
+local function tick_work(inject)
+    if next(pending) ~= nil then
         local commands = pending
         pending = {}
         for _, a in ipairs(commands) do
@@ -236,11 +234,18 @@ function R.tick(inject)
                 end
             end
         end
-        prepare_tick()
-        advance()
-        update_analysis_bindings()
-        if inject then R.inject() end
-    end)
+    end
+    prepare_tick()
+    advance()
+    update_analysis_bindings()
+    if inject then R.inject() end
+end
+
+-- 由游戏更新回调调用；推进或注入失败时停止会话并保留错误原因。
+function R.tick(inject)
+    if not adapter then return end
+    local tick_start = clock()
+    local ok, err = pcall(tick_work, inject)
     if not ok then R.fail(err) end
     Perf.record("playback_tick", clock() - tick_start)
 end

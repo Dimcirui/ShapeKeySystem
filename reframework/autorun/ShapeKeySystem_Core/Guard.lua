@@ -58,6 +58,15 @@ function G.game_stable(frame, cutscene_drive)
     return false, "no primary character", "setup"
 end
 
-function G.release_refs() collectgarbage("collect") end
+-- 全量回收只为放掉取过的角色和网格引用。上次回收后没有扫描、没有取角色列表时（加载中门控来回切换）
+-- 不必再停顿一次；返回是否回收了。
+G.held = true
+function G.hold() G.held = true end
+function G.release_refs()
+    if not G.held then return false end
+    G.held = false
+    collectgarbage("collect")
+    return true
+end
 
 return G

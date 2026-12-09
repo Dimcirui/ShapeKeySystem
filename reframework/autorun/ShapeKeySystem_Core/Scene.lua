@@ -6,6 +6,8 @@ local U = require("ShapeKeySystem_Core.Util")
 local Names = require("ShapeKeySystem_Core.Names")
 local W = require("ShapeKeySystem_Core.Writer")
 local NameHash = require("ShapeKeySystem_Core.NameHash")
+local MotionScan = require("ShapeKeySystem_Core.MotionScan")
+local Guard = require("ShapeKeySystem_Core.Guard")
 
 local S = {}
 local channel_cache = setmetatable({}, {__mode = "k"})
@@ -19,6 +21,10 @@ local M_CN = W.M_CN
 local clock = require("ShapeKeySystem_Core.Perf").clock   -- 只用于计时
 
 S.no_targets = {}   -- parent transform -> children signature known to hold no hunter mesh
+-- 全场景搜索里不是猎人脸的 Motion 组件（按地址）。API 释放绑定时清空，只省下其后的定期扫描
+S.scene_motions = MotionScan.new()
+function S.forget_search() MotionScan.reset(S.scene_motions) end
+require("ShapeKeySystem_Core.Perf").reporter(function() return MotionScan.report(S.scene_motions, "scene search") end)
 -- { root, faces } of the character the panel edits (Actors.override), or nil for the adapter's
 -- own primary character; API sets and clears it together with its rigs
 S.override = nil
@@ -105,14 +111,24 @@ local function find_faces(root, scene_search)
         pcall(function()
             local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"),
                 sdk.find_type_definition("via.SceneManager"), "get_CurrentScene")
-            local arr = scene:call("findComponents(System.Type)", W.MOTION_TYPE)
-            for i = 0, (arr:call("get_Length") or 0) - 1 do
-                local comp = arr:call("GetValue(System.Int32)", i)
-                if comp then pcall(function()
-                    local tr = comp:call("get_GameObject"):call("get_Transform")
-                    add(tr, A.primary_scene_face)
-                end) end
+            local filter = A.primary_scene_face
+            -- 适配器能一次列出带信号骨的变换时，不必逐个组件问
+            local candidates = A.scene_face_candidates and A.scene_face_candidates()
+            if candidates then
+                MotionScan.each_list(S.scene_motions, candidates, function(tr)
+                    if filter and not filter(tr) then return false end
+                    if not seen[tr] then seen[tr] = true; faces[#faces + 1] = tr end
+                    return true
+                end)
+                return
             end
+            local arr = scene:call("findComponents(System.Type)", W.MOTION_TYPE)
+            MotionScan.each(S.scene_motions, arr, function(comp)
+                local tr = comp:call("get_GameObject"):call("get_Transform")
+                if not (tr and A.is_face(tr) and (not filter or filter(tr))) then return false end
+                if not seen[tr] then seen[tr] = true; faces[#faces + 1] = tr end
+                return true
+            end)
         end)
     end
     return faces
@@ -209,6 +225,7 @@ end
 -- opts = { index, scene_search (bool), min_hits, known (hash -> name, engines without channel names) }
 function S.scan(opts)
     local t0 = clock()
+    Guard.hold()
     local root = S.primary_root()
     local sig = S.children_signature(root)
     local faces = opts.faces or find_faces(root, opts.scene_search)

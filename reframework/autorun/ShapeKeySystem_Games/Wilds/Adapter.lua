@@ -18,6 +18,8 @@ local B = require("ShapeKeySystem_Core.BoneSignals")
 local BoneReads = require("ShapeKeySystem_Core.BoneReads")
 local FaceHold = require("ShapeKeySystem_Core.FaceHold")
 local L = require("ShapeKeySystem_Core.I18n")
+local Perf = require("ShapeKeySystem_Core.Perf")
+local MotionScan = require("ShapeKeySystem_Core.MotionScan")
 
 local A = {
     id = "mhwilds",
@@ -25,6 +27,8 @@ local A = {
     -- ShapeKeySystem_Native.dll writes each mesh's queued weights in one call
     native_write = true,
     instance_auto_profile = true, skip_empty_actors = true,
+    -- 游戏中定期扫描先比对猎人的部件签名，未变时跳过；菜单、预览和过场照常完整扫描
+    inspect_before_scan = true, inspect_gameplay_only = true,
     conditions = Cond,
     input = Input,
     playback = Playback,
@@ -68,6 +72,9 @@ local A = {
 
 local M_JBN, M_MESH_TYPE, M_DEMO_BUSY, M_DEMO_LOAD, M_CURRENT_STAGE
 local actor_scene_kind
+-- 过场中按组件地址记住哪些 Motion 不是 NPC 的脸；片段事件和离开过场时清空
+local cutscene_motions = MotionScan.new()
+Perf.reporter(function() return MotionScan.report(cutscene_motions, "cutscene NPC search") end)
 
 -- looked up on first use, so Scene lookups also work without A.init (toys/SKS_Mocap)
 local function jbn(tr, name)
@@ -172,6 +179,22 @@ end
 
 function A.actor_of(face) return npc_actor(face) or "hunter" end
 
+-- ShapeKeySystem_Native.dll 一次调用列出带 fcParam_001 的 Motion 变换；没有 DLL 时为 nil
+function A.scene_face_candidates()
+    local native = rawget(_G, "sks_native")
+    if type(native) ~= "table" or type(native.motion_joints) ~= "function" then return nil end
+    -- 名字字符串由 Lua 创建并在调用期间持有，插件不增减托管对象的引用
+    local name = sdk.create_managed_string("fcParam_001")
+    local ok, list = pcall(function() return native.motion_joints(name:get_address()) end)
+    if not ok or type(list) ~= "table" then return nil end
+    local faces = {}
+    for _, address in ipairs(list) do
+        local tr = sdk.to_managed_object(address)
+        if tr then faces[#faces + 1] = tr end
+    end
+    return faces
+end
+
 -- 身体、服装和头发可能与猎人或另一个 NPC 共用资源。部件 ID 保留所属角色。
 local function npc_model(part)
     local actor, slot = part:match("^([a-z]+)_(.+)$")
@@ -211,13 +234,27 @@ function A.additional_faces(cutscene_drive)
     if actor_scene_kind == "playing" and cutscene_drive then
         local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"),
             sdk.find_type_definition("via.SceneManager"), "get_CurrentScene")
-        local motion = scene:call("findComponents(System.Type)", sdk.typeof("via.motion.Motion"))
-        for i = 0, motion:call("get_Length") - 1 do
-            local comp = motion:call("GetValue(System.Int32)", i)
-            local face = comp and comp:call("get_GameObject"):call("get_Transform")
-            if face and A.is_face(face) and npc_actor(face) then faces[#faces + 1] = face end
+        local started = Perf.clock()
+        local candidates = A.scene_face_candidates()
+        local searched = Perf.clock()
+        if candidates then
+            MotionScan.each_list(cutscene_motions, candidates, function(face)
+                if npc_actor(face) then faces[#faces + 1] = face; return true end
+            end)
+        else
+            local motion = scene:call("findComponents(System.Type)", sdk.typeof("via.motion.Motion"))
+            searched = Perf.clock()
+            MotionScan.each(cutscene_motions, motion, function(comp)
+                local face = comp:call("get_GameObject"):call("get_Transform")
+                if face and A.is_face(face) and npc_actor(face) then faces[#faces + 1] = face; return true end
+            end)
         end
-    elseif actor_scene_kind == "stable" then
+        Perf.record("actor_find", searched - started)
+        Perf.record("actor_check", Perf.clock() - searched)
+    else
+        if cutscene_motions.count > 0 then MotionScan.reset(cutscene_motions); cutscene_motions.count = 0 end
+    end
+    if actor_scene_kind == "stable" then
         local mgr = sdk.get_managed_singleton("app.NpcManager")
         for _, npc in ipairs(NPCS) do
             local info = mgr and mgr:call("findNpcInfo_NpcId(System.Int32)", npc.id)
@@ -319,8 +356,13 @@ function A.signature(root)
             local name = go_name(child)
             if npc_face_name(name) then
                 parts[#parts + 1] = name .. "@" .. tostring(child:get_address())
-            elseif name:find("Player_Face", 1, true) == 1 or A.is_part(name) then
+            elseif name:find("Player_Face", 1, true) == 1 then
                 parts[#parts + 1] = name
+            elseif A.is_part(name) then
+                -- 网格还没有形态键时标记 #0：部件出现后通道才载入时签名也会变，定期扫描才能跳过未变的猎人
+                local mesh = mesh_of(child)
+                local count = mesh and mesh:call("get_BlendShapeChannelNum")
+                parts[#parts + 1] = count == 0 and (name .. "#0") or name
             end
             child = child:call("get_Next")
         end
@@ -553,7 +595,9 @@ function A.read(handle, P, inv_full)
     if not b then return end
     -- bone values are already 0..1, the same scale as P (fcParam z normalised by full)
     if b.prefetch then b.prefetch() end
-    local values = B.evaluate(b.calibration, b.sample)
+    -- 结果只在本函数里用，缓冲区随骨骼句柄复用
+    b.buffers = b.buffers or { {}, {}, {} }
+    local values = B.evaluate(b.calibration, b.sample, nil, nil, b.buffers)
     for key, v in pairs(values) do
         local n = b.raw_of[key]
         if v > (P[n] or 0) then P[n] = v end
@@ -626,7 +670,12 @@ local function hook_cutscene(T_DEMO, events)
                             "requestForceStop", "unload(ace.DemoMediatorBase.cParamBase)" }) do
         pcall(function()
             local m = T_DEMO:get_method(name)
-            if m then sdk.hook(m, function() pcall(events.release, name:match("^[%w_]+")) end, nil) end
+            if m then
+                sdk.hook(m, function()
+                    MotionScan.reset(cutscene_motions)
+                    pcall(events.release, name:match("^[%w_]+"))
+                end, nil)
+            end
         end)
     end
     pcall(function()
@@ -635,6 +684,7 @@ local function hook_cutscene(T_DEMO, events)
             sdk.hook(m, function(args)
                 local idx
                 pcall(function() idx = sdk.to_int64(args[3]) & 0xFFFFFFFF end)
+                MotionScan.reset(cutscene_motions)
                 pcall(events.segment, idx)
             end, nil)
         end
