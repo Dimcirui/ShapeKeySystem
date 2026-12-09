@@ -217,6 +217,13 @@ function S.clear_targets()
     K.targets = {}
 end
 
+-- 只放掉这些网格的目标（一个角色退役）；其余目标照常写入
+function S.forget_meshes(meshes)
+    for i = #K.targets, 1, -1 do
+        if meshes[K.targets[i].mesh] then table.remove(K.targets, i) end
+    end
+end
+
 -- ---------------------------------------------------------------- key groups
 -- A key group switches between up to MAX_OPTIONS sets of keys, like an integer parameter: value n
 -- holds the keys of option n at their fixed values (key.held); every other key of the group, and

@@ -75,34 +75,51 @@ function B.measure(spec, position, rotation)
     return (x*a[1] + y*a[2] + z*a[3]) / length * math.deg(2 * math.atan(length, w))
 end
 
+local function measure_joint(spec, sample, name) return B.measure(spec, sample(name)) end
+
+-- 每帧每条规则都会调用，不建闭包
+local function evaluate_rule(rule, calibration, sample, source, values, fallback, measured)
+    local value
+    if rule.joint then
+        local name = rule.joint
+        if measured[name] == nil then
+            local ok, v = pcall(measure_joint, calibration.joints[name], sample, name)
+            measured[name] = ok and finite(v) and v or false
+        end
+        value = measured[name]
+    elseif source then
+        value = source(rule)
+    end
+    if finite(value) then
+        local v = math.max(0, math.min(1, (value - rule.lo) / (rule.hi - rule.lo))) * (rule.gain or 1)
+        local target = rule.fallback and fallback or values
+        target[rule.key] = math.max(0, math.min(1, (target[rule.key] or 0) + v))
+    end
+end
+
+local function clear(t) for k in pairs(t) do t[k] = nil end return t end
+
 -- sample(name) -> local position, local rotation of the calibrated joint;
 -- source(rule) -> value for a rule without a joint, or nil.
-function B.evaluate(calibration, sample, source, lazy_fallback)
-    local values, fallback, measured = {}, {}, {}
-    local function evaluate(rule)
-        local value
-        if rule.joint then
-            local name = rule.joint
-            if measured[name] == nil then
-                local ok, v = pcall(function() return B.measure(calibration.joints[name], sample(name)) end)
-                measured[name] = ok and finite(v) and v or false
-            end
-            value = measured[name]
-        elseif source then
-            value = source(rule)
-        end
-        if finite(value) then
-            local v = math.max(0, math.min(1, (value - rule.lo) / (rule.hi - rule.lo))) * (rule.gain or 1)
-            local target = rule.fallback and fallback or values
-            target[rule.key] = math.max(0, math.min(1, (target[rule.key] or 0) + v))
-        end
+-- buffers (optional): {values, fallback, measured} reused between calls; the results are then
+-- only valid until the next call with the same buffers.
+function B.evaluate(calibration, sample, source, lazy_fallback, buffers)
+    local values, fallback, measured
+    if buffers then
+        values, fallback, measured = clear(buffers[1]), clear(buffers[2]), clear(buffers[3])
+    else
+        values, fallback, measured = {}, {}, {}
     end
     for _, rule in ipairs(calibration.rules) do
-        if not lazy_fallback or not rule.fallback then evaluate(rule) end
+        if not lazy_fallback or not rule.fallback then
+            evaluate_rule(rule, calibration, sample, source, values, fallback, measured)
+        end
     end
     if lazy_fallback then
         for _, rule in ipairs(calibration.rules) do
-            if rule.fallback and values[rule.key] == nil then evaluate(rule) end
+            if rule.fallback and values[rule.key] == nil then
+                evaluate_rule(rule, calibration, sample, source, values, fallback, measured)
+            end
         end
     end
     -- A readable zero is an available source; only absent outputs use bone fallbacks.

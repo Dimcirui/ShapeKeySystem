@@ -674,6 +674,50 @@ static int l_motion_meshes(lua_State *L)
     return 1;
 }
 
+/* motion_joints(name) -> {transform address, ...} for every via.motion.Motion in the current scene
+   whose transform has a joint called name (Wilds Adapter's face test, without one Lua call per
+   component) | nil, error. name is the address of a System.String that Lua created and keeps
+   alive: the plugin never takes or drops a reference to a managed object itself. */
+static REFrameworkMethodHandle joint_by_name;
+static int l_motion_joints(lua_State *L)
+{
+    void *str = (void *)check_address(L, 1);
+    if (!managed(str)) { lua_pushnil(L); lua_pushstring(L, "invalid name string"); return 2; }
+    if (resolve_scene_methods() != 1) { lua_pushnil(L); lua_pushstring(L, "scene methods missing"); return 2; }
+    if (!joint_by_name) {
+        REFrameworkTDBHandle tdb = sdk->functions->get_tdb();
+        joint_by_name = sdk->tdb->find_method(tdb, "via.Transform", "getJointByName(System.String)");
+    }
+    if (!joint_by_name) { lua_pushnil(L); lua_pushstring(L, "getJointByName missing"); return 2; }
+    void *manager = sdk->functions->get_native_singleton("via.SceneManager");
+    Ret r;
+    if (!manager || !call0(SM.current_scene, manager, &r) || !r.ptr) {
+        lua_pushnil(L); lua_pushstring(L, "no current scene"); return 2;
+    }
+    void *scene = r.ptr;
+    void *args[1] = { SM.motion_type };
+    if (!call(SM.find_components, scene, args, 1, &r) || !managed(r.ptr)) {
+        lua_pushnil(L); lua_pushstring(L, "findComponents failed"); return 2;
+    }
+    void *list = r.ptr;
+    if (!call0(SM.length, list, &r)) { lua_pushnil(L); lua_pushstring(L, "component list unreadable"); return 2; }
+    int32_t n = (int32_t)r.dword;
+    lua_newtable(L);
+    int k = 1;
+    for (int32_t i = 0; i < n && i < 65536; ++i) {
+        void *index[1] = { (void *)(intptr_t)i };
+        if (!call(SM.get_value, list, index, 1, &r) || !r.ptr) continue;
+        if (!call0(SM.game_object, r.ptr, &r) || !r.ptr) continue;
+        if (!call0(SM.transform, r.ptr, &r) || !r.ptr) continue;
+        void *tr = r.ptr;
+        void *joint_arg[1] = { str };
+        if (!call(joint_by_name, tr, joint_arg, 1, &r) || !r.ptr) continue;
+        lua_pushinteger(L, (lua_Integer)(uintptr_t)tr);
+        lua_rawseti(L, -2, k++);
+    }
+    return 1;
+}
+
 /* motion_curves(motion, {joint index...}) -> {x | false, ...}: the calculated local position's x of
    each joint (NativeFace.lua reads correction curves as joint translations; a value counts only when
    x, y and z are all finite) | nil, error */
@@ -934,7 +978,7 @@ static void sks_register(lua_State *L)
 {
     static const luaL_Reg fns[] = { { "version", l_version }, { "pose_bind", l_pose_bind },
         { "pose_free", l_pose_free }, { "pose_read", l_pose_read }, { "write_weights", l_write_weights },
-        { "motion_meshes", l_motion_meshes }, { "motion_curves", l_motion_curves },
+        { "motion_meshes", l_motion_meshes }, { "motion_joints", l_motion_joints }, { "motion_curves", l_motion_curves },
         { "joint_poses", l_joint_poses }, { "joint_positions", l_joint_positions }, { "tap_weights", l_tap_weights }, { "layout_walk", l_layout_walk },
         { "now", l_now }, { "joint_read", l_joint_read },
         { NULL, NULL } };

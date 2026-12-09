@@ -118,10 +118,17 @@ local function ui_settings_card(ctx, x, y, w)
     return h
 end
 
+-- 性能模式改了这一项时，在控件右边写出实际生效的值
+local function effective_note(se, key, text, sx, cy, sw)
+    local v = se.effective and se.effective[key]
+    if v == nil or sw < 330 + 120 then return end
+    D.text_mid(L.f("性能模式下：%s", text(v)), sx + 330, cy, 28, C.muted, W.small(), sw - 330)
+end
+
 local function sks_settings_card(ctx, x, y, w)
     local se = ctx.st.settings
     local scene_search = se.scene_search_available ~= false
-    local c, h = card(x, y, w, "SKS 设置", 5, scene_search and 2 or 1)
+    local c, h = card(x, y, w, "SKS 设置", 6, scene_search and 3 or 2)
     c.row("捏脸滑块上限", function(sx, sw)
         local ch, v = W.slider("sculpt_max", sx, c.y, min(320, sw), 28, se.sculpt_max or 1, 1, 5, { step = 0.1, fmt = "%.1f" })
         if ch then setting(ctx, "sculpt_max", v) end
@@ -129,10 +136,12 @@ local function sks_settings_card(ctx, x, y, w)
     c.row("扫描间隔（秒，0=关）", function(sx, sw)
         local ch, v = W.slider("periodic", sx, c.y, min(320, sw), 28, se.periodic_scan_sec or 5, 0, 60, { step = 1, fmt = "%.0f" })
         if ch then setting(ctx, "periodic_scan_sec", v) end
+        effective_note(se, "periodic_scan_sec", function(n) return string.format("%.0f", n) end, sx, c.y, sw)
     end)
     c.row("写入阈值", function(sx, sw)
         local ch, v = W.slider("eps", sx, c.y, min(320, sw), 28, se.write_epsilon or 0.001, 0, 0.01, { step = 0.0005, fmt = "%.4f", value_w = 56 })
         if ch then setting(ctx, "write_epsilon", v) end
+        effective_note(se, "write_epsilon", function(n) return string.format("%.4f", n) end, sx, c.y, sw)
     end)
     for _, row in ipairs({ { "expression_interval", "表情更新间隔（帧）", "主角色每隔几帧读取一次游戏表情，数值越大开销越低" },
         { "actor_expression_interval", "其他角色表情间隔（帧）", "其他角色每隔几帧读取一次游戏表情，数值越大开销越低" } }) do
@@ -140,19 +149,30 @@ local function sks_settings_card(ctx, x, y, w)
         c.row(row[2], function(sx, sw)
             local ch, v = W.slider(row[1], sx, c.y, min(320, sw), 28, se[row[1]] or 1, 1, 4, { step = 1, fmt = "%.0f" })
             if ch then setting(ctx, row[1], v) end
+            effective_note(se, row[1], function(n) return string.format("%.0f", n) end, sx, c.y, sw)
         end)
         W.tooltip(row[3], c.x, ry, 150, 28)
     end
+    c.row("其他角色驱动距离（米，0=不限）", function(sx, sw)
+        local ch, v = W.slider("npc_distance", sx, c.y, min(320, sw), 28, se.npc_distance or 20, 0, 60, { step = 1, fmt = "%.0f" })
+        if ch then setting(ctx, "npc_distance", v) end
+    end)
     local bx = c.x
     local c1, v1, w1 = W.toggle("权重截断到 0..1", bx, c.y, se.clamp ~= false)
     if c1 then setting(ctx, "clamp", v1) end
     bx = bx + w1 + 24
     local c2, v2 = W.toggle("过场动画中驱动", bx, c.y, se.cutscene_drive == true)
     if c2 then setting(ctx, "cutscene_drive", v2) end
+    c.y = c.y + 34
+    local c4, v4 = W.toggle("画面外的其他角色暂停表情", c.x, c.y, se.npc_offscreen_pause ~= false)
+    if c4 then setting(ctx, "npc_offscreen_pause", v4) end
     if scene_search then
         c.y = c.y + 34
-        local c3, v3 = W.toggle("始终搜索整个场景（其他猎人；名片和菜单自动）", c.x, c.y, se.scene_search_always == true)
+        local c3, v3, w3 = W.toggle("始终搜索整个场景（其他猎人；名片和菜单自动）", c.x, c.y, se.scene_search_always == true)
         if c3 then setting(ctx, "scene_search_always", v3) end
+        if se.effective and se.effective.scene_search_always == false then
+            D.text_mid(L.tr("性能模式下关闭"), c.x + w3 + 16, c.y, 28, C.muted, W.small(), c.w - w3 - 16)
+        end
     end
     return h
 end
@@ -164,7 +184,9 @@ end
 
 -- 耗时详情的行：Perf 指标名与显示名
 local PERF_ROWS = { { "tick", "完整更新" }, { "tick_lead", "播放与驱动器" }, { "gate", "门控" },
-    { "recorder", "原生录制" }, { "actors", "其他角色" }, { "scan_check", "扫描检查" },
+    { "recorder", "原生录制" }, { "actor_list", "角色列表" }, { "actor_find", "角色·搜索" },
+    { "actor_check", "角色·检查" }, { "actors", "其他角色" },
+    { "actor_scene", "其他角色·扫描" }, { "actor_build", "其他角色·绑定" }, { "scan_check", "扫描检查" },
     { "conditions", "条件与程序化" }, { "drive", "表情驱动" }, { "sculpt", "捏脸写入" },
     { "sig_check", "签名检查" }, { "face_lookup", "面部查找" }, { "root_lookup", "角色查找" },
     { "cond_sample", "条件采样" }, { "face_hold", "骨骼冻结" },

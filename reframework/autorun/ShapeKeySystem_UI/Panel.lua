@@ -128,6 +128,11 @@ local function draw_titlebar(st, x, y, w)
     rx = rx - 16 - tw
     local ch, v = W.toggle("启用", rx, y + 6, rt.enabled)
     if ch then call("set_enabled", { on = v }) end
+    tw = D.measure(W.body(), "性能模式") + 38
+    rx = rx - 16 - tw
+    ch, v = W.toggle("性能模式", rx, y + 6, st.settings.performance_mode == true)
+    if ch then call("set_setting", { key = "performance_mode", value = v }) end
+    W.tooltip("定期重扫放慢到 30 秒，游戏中不搜索整个场景，其他角色表情隔帧更新；设置里更省的值保持不变", rx, y + 6, tw, 28)
     tw = D.measure(W.body(), "进阶") + 38
     rx = rx - 16 - tw
     ch, v = W.toggle("进阶", rx, y + 6, rt.advanced == true)

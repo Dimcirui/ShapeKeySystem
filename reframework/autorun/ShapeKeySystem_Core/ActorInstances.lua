@@ -16,23 +16,27 @@ local Writer = require("ShapeKeySystem_Core.Writer")
 local Sculpt = require("ShapeKeySystem_Core.Sculpt")
 local Drivers = require("ShapeKeySystem_Core.Drivers")
 local Ext = require("ShapeKeySystem_Core.External")
+local Perf = require("ShapeKeySystem_Core.Perf")
+local Trail = require("ShapeKeySystem_Core.Trail")
 local M = { state = { rev = 0, instances = {}, errors = {} } }
 M.faces = nil   -- function returning the faces to drive (API sets it with Core/Actors.lua)
 -- function(actor) -> the sculpt config / key group options another plugin picked for that character
 -- ({sculpt, folder, groups = {[group] = option}}) or nil; replaces the binding's choice here
 M.selection = nil
 local adapter, rigs, frame, next_scan = nil, {}, 0, 0
+-- 上次完整扫描的输入（scan_key）。定期扫描时输入未变即跳过；释放、选择变化和部件失效时清空。
+local scanned_key = nil
 local auto_profiles, auto_registry, auto_count = {}, nil, 0
 
 function M.init(game)
     adapter = game
-    rigs, frame, next_scan = {}, 0, 0
+    rigs, frame, next_scan, scanned_key = {}, 0, 0, nil
     M.state.instances, M.state.errors = {}, {}
     auto_profiles, auto_registry, auto_count = {}, nil, 0
 end
 
 function M.release(reason)
-    rigs = {}
+    rigs, scanned_key, M.scanned_frame = {}, nil, nil
     next_scan = frame + Guard.SETTLE_FRAMES
     M.state.instances, M.state.reason = {}, reason
     M.state.rev = M.state.rev + 1
@@ -177,26 +181,43 @@ local function automatic_profile(raw, fallback)
     return chosen
 end
 
+-- 同一个表情配置只解析、编译一次，各角色共用编译结果和名字索引（都只读）。配置列表或信号表换了就重来。
+local programs, programs_of = {}, nil
+local function program_of(id)
+    local key = tostring(Profile.registry) .. tostring(Profile.signals)
+    if programs_of ~= key then programs, programs_of = {}, key end
+    local hit = programs[id]
+    if hit then return hit[1], hit[2], hit[3] end
+    local resolved, _, message = Profile.resolve(id)
+    if not resolved then error(L.f("实例 Profile %s：%s", tostring(id), L.tr(tostring(message))), 0) end
+    local program, _, why = Profile.compile(resolved, {})
+    if not program then error(why, 0) end
+    local index = Names.build_index(program.names, resolved.aliases, resolved.channels)
+    programs[id] = { resolved, program, index }
+    return resolved, program, index
+end
+
 local function build(raw, options, old)
+    local t0 = Perf.clock()
     local binding, bindings, warnings = binding_of(raw.parts)
     local actor = adapter.actor_of and adapter.actor_of(raw.face) or nil
     local sel, manual_sculpt
     if actor and M.selection then sel, manual_sculpt = M.selection(actor, raw.parts, binding) end
     -- An unbound background actor matches its own mesh, just like the edited character.
     local id = sel and sel.profile or binding and binding.data.profile or automatic_profile(raw, options.profile)
-    local resolved, _, message = Profile.resolve(id)
-    if not resolved then error(L.f("实例 Profile %s：%s", tostring(id), L.tr(tostring(message))), 0) end
-    local program, _, why = Profile.compile(resolved, {})
-    if not program then error(why, 0) end
+    local _, program, index = program_of(id)
+    local t1 = Perf.clock()
+    Perf.record("actor_binding", t1 - t0)
     local e, eyes, gains = tuning(program, binding, options)
     local token = raw.psig .. U.signature({profile = id, binding = binding and binding.data,
         bindings = bindings, expression = e, eyes = eyes, sel = sel}) .. tostring(Profile.registry) .. tostring(Presets.sculpt_list)
+    local t2 = Perf.clock()
+    Perf.record("actor_token", t2 - t1)
     if old and old.token == token then return old end
     raw.token, raw.prog, raw.binding, raw.bindings = token, program, binding, bindings
     raw.warnings = warnings
     raw.expression, raw.eye_settings, raw.gains = e, eyes, gains
     raw.P, raw.W, raw.V, raw.forced = {}, {}, {}, {}
-    local index = Names.build_index(program.names, resolved.aliases, resolved.channels)
     raw.index, raw.driven = index, {}
     raw.actor = actor
     local preset, groups = sculpt_preset(binding, raw.parts, sel, manual_sculpt)
@@ -230,9 +251,17 @@ local function build(raw, options, old)
         end
         if #manual.values > 0 then raw.manual[#raw.manual + 1] = manual end
     end
+    local t3 = Perf.clock()
+    Perf.record("actor_targets", t3 - t2)
     local keys, use_eyes = Profile.needs(program, slots)
-    raw.params = adapter.bind(raw.face, keys)
+    -- 没有可写目标的角色（过场里大多数人）先不查关节，第一次有事可做时再绑定
+    if adapter.skip_empty_actors and #raw.targets == 0 and #raw.manual == 0 then
+        raw.params, raw.bind_keys = nil, keys
+    else
+        raw.params = adapter.bind(raw.face, keys)
+    end
     raw.use_eyes = use_eyes
+    Perf.record("actor_joints", Perf.clock() - t3)
     return raw
 end
 
@@ -255,11 +284,41 @@ local function publish()
     M.state.instances, M.state.rev = rows, M.state.rev + 1
 end
 
-local function scan(options)
+-- options.tuning / options.known may be functions (API passes them so a frame without a scan
+-- builds neither); a scan resolves them once into a copy
+local function scan_options(options)
+    if not options.tuning and type(options.known) ~= "function" then return options end
+    local o = {}
+    for k, v in pairs(options) do o[k] = v end
+    if options.tuning then o.expression, o.eyes = options.tuning() end
+    if type(options.known) == "function" then o.known = options.known() end
+    return o
+end
+
+-- Everything a scan's result depends on that can change without a part rebuild: the faces, the
+-- profile and tuning, and the loaded profile / sculpt lists. Parts are checked every frame by
+-- valid(); edited bindings and every full scan of the edited character call refresh_soon.
+-- nil: cannot tell.
+local function scan_key(o, faces)
+    local addrs = {}
+    for i, face in ipairs(faces) do
+        local ok, addr = pcall(face.get_address, face)
+        if not ok or addr == nil then return nil end
+        addrs[i] = tostring(addr)
+    end
+    table.sort(addrs)
+    return table.concat({ tostring(o.profile), tostring(o.known), tostring(Profile.registry),
+        tostring(Presets.sculpt_list), U.signature(o.expression), U.signature(o.eyes),
+        table.concat(addrs, ",") }, "|")
+end
+
+local function scan_rigs(options, faces)
     local old = {}
     for _, rig in ipairs(rigs) do old[rig.id] = rig end
-    local result = Scene.scan({faces = M.faces and M.faces() or adapter.additional_faces(), include_empty = true,
+    local result = Scene.scan({faces = faces, include_empty = true,
         index = Names.build_index({}), known = options.known, min_hits = 1})
+    Perf.record("actor_scene", (result.ms or 0) / 1000)
+    local started = Perf.clock()
     local found, errors = {}, {}
     for _, raw in ipairs(result.rigs) do
         if not raw.primary then
@@ -272,6 +331,20 @@ local function scan(options)
         end
     end
     rigs, M.state.errors = found, errors
+    local built = Perf.clock() - started
+    Perf.record("actor_build", built)
+    -- 慢的扫描记一行：角色数决定后续排查方向
+    if built + (result.ms or 0) / 1000 > 0.01 then
+        Trail.event("actors: %d faces, %d rigs, scene %.1f ms, build %.1f ms", #(faces or {}), #found, result.ms or 0, built * 1000)
+    end
+end
+
+-- 同一次扫描内每个绑定文件只读一次（Presets 批处理）
+local function scan(options, faces)
+    Presets.begin_batch()
+    local ok, err = pcall(scan_rigs, options, faces)
+    Presets.end_batch()
+    if not ok then error(err, 0) end
 end
 
 -- Where a driven key lands on this rig: { slot } for a profile channel, { mesh, idx } for another
@@ -323,11 +396,15 @@ end
 local function drive(rig, options, index)
     if not has_work(rig) then return true end
     if not valid(rig) then return false end
+    if rig.params == nil and rig.bind_keys then rig.params = adapter.bind(rig.face, rig.bind_keys) end
     local out = rig.W
     -- 关闭表情时跳过读取和计算，只写零；驱动值和捏脸仍照常写入。
     -- 间隔大于 1 时仅在轮到的帧读取和计算，其余帧沿用 `rig.W`。
     local interval = math.max(1, math.floor(options.expression_interval or 1))
-    local update = interval == 1 or (frame + index) % interval == 0 or (rig.prog.n > 0 and rig.W[1] == nil)
+    local first = rig.prog.n > 0 and rig.W[1] == nil
+    local update = interval == 1 or (frame + index) % interval == 0 or first
+    -- 远处或画面外（options.paused）沿用上次的权重
+    if update and not first and options.paused and options.paused(rig) then update = false end
     if options.expression_enabled ~= false then
         if update then
             for key in pairs(rig.P) do rig.P[key] = nil end
@@ -421,7 +498,16 @@ function M.tick(current_frame, options)
     end
     if frame >= next_scan then
         next_scan = frame + 60
-        local scanned, why = pcall(scan, options)
+        Guard.hold()
+        local scanned, why = pcall(function()
+            local o = scan_options(options)
+            local faces = M.faces and M.faces() or adapter.additional_faces()
+            local key = scan_key(o, faces)
+            if key and key == scanned_key and #M.state.errors == 0 then return end
+            M.scanned_frame = frame
+            scan(o, faces)
+            scanned_key = #M.state.errors == 0 and key or nil
+        end)
         if not scanned then M.release("实例扫描中断"); M.state.errors = {tostring(why)}; return end
     end
     for i = #rigs, 1, -1 do
@@ -429,14 +515,19 @@ function M.tick(current_frame, options)
         if not driven or not alive then
             if not driven then M.state.errors[#M.state.errors+1] = tostring(alive) end
             table.remove(rigs, i)
+            scanned_key = nil
             next_scan = math.min(next_scan, frame + Guard.SETTLE_FRAMES)
         end
     end
     if frame % 15 == 0 then publish() end
 end
 
--- the next tick scans again (a selection changed); rigs whose token is unchanged are kept
-function M.refresh_soon() next_scan = math.min(next_scan, frame + 1) end
+-- the next tick scans again in full (a selection or binding changed); rigs whose token is
+-- unchanged are kept
+function M.refresh_soon()
+    scanned_key = nil
+    next_scan = math.min(next_scan, frame + 1)
+end
 
 -- the first rig of a character: its key groups (options in effect) and model folder
 function M.actor_info(actor)

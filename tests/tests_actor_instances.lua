@@ -196,10 +196,52 @@ for frame = 525, 528 do M.tick(frame, options) end
 check(every > 0 and reads * 2 == every and a.mesh.values[0] == before,
     "actor interval 2 halves face reads and keeps the weights in between")
 reads, options.expression_interval = 0, nil
+local paused_rigs = {}
+options.paused = function(rig) paused_rigs[rig] = true; return rig.targets[1] ~= nil and rig.targets[1].mesh == a.mesh end
+for frame = 528, 528 do M.tick(frame, options) end
+reads = 0
+for frame = 529, 532 do M.tick(frame, options) end
+check(reads == 4 and next(paused_rigs) ~= nil and a.mesh.values[0] == before,
+    "a paused actor keeps its last weights and skips its face reads; the other keeps reading")
+options.paused, reads = nil, 0
 options.expression_enabled = false
 for frame = 529, 531 do M.tick(frame, options) end
 X.read, options.expression_enabled = real_read, nil
 check(reads == 0 and (a.mesh.values[0] or 0) == 0, "expression off skips actor face reads and writes zero")
+-- periodic scans: skipped while faces and settings are unchanged, in full otherwise
+local scans, real_scan = 0, Scene.scan
+Scene.scan = function(...) scans = scans + 1; return real_scan(...) end
+M.refresh_soon(); run(2)
+scans = 0; run(130)
+check(scans == 0 and #M.state.instances == 2, "a periodic scan with unchanged faces and settings is skipped")
+options.expression.master_gain = .9
+run(61)
+check(scans == 1, "a changed tuning scans again")
+options.expression.master_gain = 1
+run(61)
+scans = 0
+actors = {a.face}
+run(61)
+check(scans == 1 and #M.state.instances == 1, "a face leaving the scene scans again")
+actors = {a.face, b.face}
+run(61)
+scans = 0; M.refresh_soon(); run(1)
+check(scans == 1, "refresh_soon forces a full scan")
+local tuned = 0
+options.tuning = function() tuned = tuned + 1; return options.expression, options.eyes end
+scans = 0; run(130)
+options.tuning = nil
+check(scans == 0 and tuned >= 2 and tuned <= 3, "tuning given as a function is read only when a scan is due")
+local seen, repeated, real_load = {}, 0, U.load_json
+U.load_json = function(path, ...)
+    if seen[path] then repeated = repeated + 1 end
+    seen[path] = true
+    return real_load(path, ...)
+end
+M.refresh_soon(); run(1)
+U.load_json = real_load
+check(next(seen) ~= nil and repeated == 0, "one scan reads each binding file once")
+Scene.scan = real_scan
 adapter.actor_of = nil
 options.enabled = false
 M.tick(532, options)
@@ -208,5 +250,113 @@ check(#M.state.instances == 0, "disable releases independent instances")
 M.init({id = "other_game"})
 M.tick(533, options)
 check(#M.state.instances == 0, "adapters without the capability do not scan or drive extra actors")
+-- 同一配置只编译一次，之后的扫描共用
+do
+    local compiles, real_compile = 0, P.compile
+    P.compile = function(...) compiles = compiles + 1; return real_compile(...) end
+    options.enabled = true
+    local registry, copy = P.registry, {}
+    for k, v in pairs(registry) do copy[k] = v end
+    P.registry = copy   -- a new list: the cache starts over
+    M.init(adapter); M.refresh_soon()
+    for frame = 900, 960 do M.tick(frame, options) end
+    local first = compiles
+    M.refresh_soon()
+    for frame = 961, 963 do M.tick(frame, options) end
+    check(first > 0 and first <= 2 and compiles == first, "a profile is compiled once and shared by later scans")
+    P.compile, P.registry = real_compile, registry
+    M.init(adapter)
+    options.enabled = false
+end
+-- 全场景搜索的检查缓存（Core/MotionScan）
+do
+    local MotionScan = require("ShapeKeySystem_Core.MotionScan")
+    local function comp(addr) return {get_address = function() return addr end} end
+    local list = {comp(1), comp(2), comp(3)}
+    local arr = {call = function(_, name, i)
+        if name == "get_Length" then return #list end
+        return list[i + 1]
+    end}
+    local cache, checked, hits = MotionScan.new(), {}, {[2] = true}
+    local function search(now)
+        checked = {}
+        MotionScan.each(cache, arr, function(c)
+            local addr = c:get_address()
+            checked[#checked + 1] = addr
+            return hits[addr]
+        end, now)
+    end
+    search(0); search(1); search(2)
+    check(#checked == 3, "a component is checked again until it has missed three times")
+    search(2.5)
+    check(#checked == 3, "a miss is checked again until three seconds have passed")
+    search(3.5)
+    check(#checked == 1 and checked[1] == 2, "settled misses are skipped, hits are checked every time")
+    hits[1] = true; search(4)
+    check(#checked == 1, "a skipped component is not checked again before the recheck")
+    search(10.5)
+    check(#checked == 3, "every skipped component is checked once after ten seconds")
+    hits[1] = nil; search(11)
+    check(#checked == 2 and checked[1] == 1 and checked[2] == 2, "after the recheck the misses are skipped again")
+    table.remove(list, 3); search(12)
+    check(#checked == 2, "fewer components than before forgets every miss")
+    MotionScan.each(cache, arr, function() error("boom") end, 13)
+    search(14); search(15); search(16)
+    check(#checked == 1 and cache.misses[1] == 3, "a check error does not count as a miss")
+    MotionScan.reset(cache); search(17)
+    check(#checked == 2, "reset forgets every miss")
+    local line = MotionScan.report(cache, "test")
+    check(line and line:find("^test: %d+ searches") and line:find("1 resets on fewer", 1, true) and MotionScan.report(cache, "test") == nil,
+        "the stats line counts searches and resets, then starts over")
+end
+-- 插件列出的候选（Lua 数组）用同一份缓存规则
+do
+    local MotionScan = require("ShapeKeySystem_Core.MotionScan")
+    local function comp(addr) return {get_address = function() return addr end} end
+    local list, cache, checked = {comp(1), comp(2)}, MotionScan.new(), 0
+    local function search(now)
+        MotionScan.each_list(cache, list, function(c) checked = checked + 1; return c:get_address() == 2 end, now)
+    end
+    search(0); search(1); search(2); checked = 0; search(3.5)
+    check(checked == 1, "a candidate list skips settled misses and checks hits every time")
+end
+-- 远处或画面外的其他角色暂停表情（Core/ActorView）
+do
+    local V = require("ShapeKeySystem_Core.ActorView")
+    local function obj(x, y, z)
+        local o = {pos = {x = x, y = y, z = z}}
+        o.call = function(self, m) if m == "get_Position" then return self.pos end end
+        return o
+    end
+    local player = obj(0, 0, 0)
+    local function player_of() return player end
+    local keep_draw, keep_imgui = rawget(_G, "draw"), rawget(_G, "imgui")
+    local screen = {x = 960, y = 540}
+    draw = {world_to_screen = function() return screen end}
+    imgui = {get_display_size = function() return {x = 1920, y = 1080} end}
+    V.reset(); V.distance, V.offscreen = 20, true
+    local near, far = {face = obj(5, 0, 0)}, {face = obj(30, 0, 0)}
+    check(not V.paused(near, 1, player_of) and V.paused(far, 1, player_of), "an actor beyond the distance pauses, a near one does not")
+    screen = nil
+    check(not V.paused(near, 1.05, player_of), "a result holds for the refresh interval")
+    check(not V.paused(near, 1.2, player_of), "one sample off screen does not pause yet")
+    check(V.paused(near, 1.4, player_of), "two samples off screen in a row pause")
+    screen = {x = 1920 + 200, y = 540}
+    check(not V.paused(near, 1.6, player_of), "a head within the screen margin counts as on screen")
+    screen = {x = 960, y = 540}
+    check(V.paused(far, 2, player_of), "distance still pauses an actor on screen")
+    V.distance = 0
+    check(not V.paused(far, 3, player_of), "distance 0 means no limit")
+    draw = nil
+    check(not V.paused(near, 4, player_of), "without a screen projection nothing pauses")
+    draw = {world_to_screen = function() return nil end}
+    near.face.call = function() error("gone") end
+    V.paused(near, 5, player_of)
+    check(not V.paused(near, 5.2, player_of), "an unreadable head position never pauses")
+    V.offscreen = false
+    check(not V.paused(far, 6, player_of), "both off: nothing pauses")
+    V.distance, V.offscreen = 20, true
+    draw, imgui = keep_draw, keep_imgui
+end
 print("ACTOR INSTANCE ASSERTIONS:", assertions)
 print("ACTOR INSTANCE FAILS:", 0)

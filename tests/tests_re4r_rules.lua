@@ -4,6 +4,7 @@ local old=require("ShapeKeySystem_Core.BoneSignals")
 local new=require("ShapeKeySystem_Core.BoneSignals")
 math.randomseed(7519)
 local total=0
+local buffers={{},{},{}}
 for actor,c in pairs(calibrations) do
  for iteration=1,240 do
     local positions,rotations,taps={},{},{}
@@ -27,6 +28,11 @@ for actor,c in pairs(calibrations) do
     for key,v in pairs(a) do assert(b[key]==v,actor.." "..key) end
     for key,v in pairs(b) do assert(a[key]==v,actor.." "..key) end
     assert(calls<=before)
+    -- reused buffers give the same result as fresh tables and keep nothing from the last call
+    local d,m=new.evaluate(c,sample,source,true,buffers)
+    for key,v in pairs(b) do assert(d[key]==v,actor.." buffered "..key) end
+    for key,v in pairs(d) do assert(b[key]==v,actor.." buffered stale "..key) end
+    for name,v in pairs(m) do assert(v~=nil,name) end
     total=total+1
  end
 end

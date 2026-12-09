@@ -11,6 +11,7 @@ local D = require("ShapeKeySystem_UI.Draw")
 local Faces = require("ShapeKeySystem_UI.Faces")
 local Panel = require("ShapeKeySystem_UI.Panel")
 local L = require("ShapeKeySystem_Core.I18n")
+local Perf = require("ShapeKeySystem_Core.Perf")
 
 -- an unsupported game (or an adapter whose types are gone after a game update) only gets a line
 -- in the REFramework menu: no hooks, no callbacks, the data folder is not touched
@@ -38,19 +39,22 @@ DebugUI.attach(SKS, {
 })
 
 -- runs fn inside the adapter's lookup cache (cache_begin / cache_end, optional): the primary
--- character is resolved once per callback, and the window closes even when fn fails
-local function cached(fn)
+-- character is resolved once per callback, and the window closes even when fn fails.
+-- section: the callback's name in the slowest-frame log (Perf.section)
+local function cached(fn, section)
+    local started = Perf.clock()
     local A = SKS.adapter
     if A and A.cache_begin then A.cache_begin() end
     local ok, err = pcall(fn)
     if A and A.cache_end then A.cache_end() end
+    Perf.section(section, Perf.clock() - started)
     return ok, err
 end
 
 if Game.prepare_mesh and re.on_pre_application_entry then
     for _, stage in ipairs({ "UpdateMotion", "PrepareRendering" }) do
         re.on_pre_application_entry(stage, function()
-            local ok, err = cached(SKS.prepare_targets)
+            local ok, err = cached(SKS.prepare_targets, "prepare")
             if not ok then SKS.state.debug.status = "prepare error: " .. tostring(err) end
         end)
     end
@@ -58,18 +62,18 @@ end
 
 -- 动画前恢复固定通道并静音采集层；仅动画后写回不足以覆盖 Behaviour 对混合率的更新。
 re.on_pre_application_entry("UpdateMotion", function()
-    local ok, err = cached(SKS.prepare_motion)
+    local ok, err = cached(SKS.prepare_motion, "motion_pre")
     if not ok then SKS.state.debug.status = "prepare motion error: " .. tostring(err) end
 end)
 
 -- 动画求值后推进面部固定及动捕头部姿势；BoneSystem 的原生实例钩子独立执行。
 re.on_application_entry("UpdateMotion", function()
-    local ok, err = cached(SKS.update_motion)
+    local ok, err = cached(SKS.update_motion, "motion")
     if not ok then SKS.state.mocap.head_status = L.f("头部错误：%s", tostring(err)) end
 end)
 
 re.on_application_entry("LateUpdateBehavior", function()
-    local ok, err = cached(SKS.tick)
+    local ok, err = cached(SKS.tick, "tick")
     if not ok then SKS.state.debug.status = "tick error: " .. tostring(err) end
 end)
 
@@ -78,7 +82,7 @@ for _, before in ipairs({ true, false }) do
     local stage = before and "pre-render" or "post-render"
     local register = before and re.on_pre_application_entry or re.on_application_entry
     register("PrepareRendering", function()
-        cached(function() SKS.audit_face_hold(stage) end)
+        cached(function() SKS.audit_face_hold(stage) end, "render")
     end)
 end
 
@@ -89,7 +93,9 @@ Panel.attach(SKS)
 local last_err
 local function draw_panel(backend)
     if D.backend ~= backend then return end
+    local started = Perf.clock()
     local ok, err = pcall(Panel.draw)
+    Perf.section("panel", Perf.clock() - started)
     if not ok and tostring(err) ~= last_err then
         last_err = tostring(err)
         SKS.log("panel draw error: %s", last_err)
@@ -101,12 +107,20 @@ end
 
 re.on_draw_ui(function() DebugUI.draw() end)
 re.on_frame(function()
+    local started = Perf.clock()
     D.set_backend(D.pick(SKS.state.settings.ui_backend))
     local ok, err = pcall(Panel.frame)
     if not ok then SKS.log("panel frame error: %s", tostring(err)) end
+    Perf.section("frame", Perf.clock() - started)
     draw_panel("imgui")
+    started = Perf.clock()
     Panel.draw_inputs()
     DebugUI.end_frame(Panel.ui_open())
+    Perf.section("frame", Perf.clock() - started)
+    -- every 10 s the slowest SKS frame (2 ms or more) goes to the debug log and trail.log
+    local slowest, notes = Perf.end_frame(Perf.clock())
+    for _, note in ipairs(notes or {}) do SKS.log("%s", note) end
+    if slowest then SKS.log("%s", slowest) end
 end)
 re.on_script_reset(function()
     pcall(Panel.set_open, false)

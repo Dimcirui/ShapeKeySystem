@@ -68,6 +68,22 @@ do
     for n = 10, 14 do FC[n] = nil end
     for _, j in pairs(joints) do j.get_address = nil end
 end
+
+-- the plugin lists the face transforms in one call; without it (or on error) Scene asks per component
+do
+    sks_native = nil
+    check(Wilds.scene_face_candidates() == nil, "Wilds: no plugin, no face candidate list")
+    local saved, saved_string, asked = sdk.to_managed_object, sdk.create_managed_string, nil
+    sdk.to_managed_object = function(v) return v == 0x40 and "face" or nil end
+    sdk.create_managed_string = function(s) return { get_address = function() return s end } end
+    sks_native = { motion_joints = function(name) asked = name; return {0x40, 0x50} end }
+    local list = Wilds.scene_face_candidates()
+    check(asked == "fcParam_001" and list and #list == 1 and list[1] == "face",
+        "Wilds: the plugin's fcParam_001 transforms become the face candidates")
+    sks_native = { motion_joints = function() error("plugin failed") end }
+    check(Wilds.scene_face_candidates() == nil, "Wilds: a failed plugin call leaves the per-component search")
+    sdk.to_managed_object, sdk.create_managed_string, sks_native = saved, saved_string, nil
+end
 check(Games.pick("unsupported_test_game") == nil and Games.pick(nil) == nil, "an unknown game picks nothing")
 local Onimusha = Games.pick("onimusha_wots")
 check(Onimusha and Onimusha.raw and Onimusha.bind and Onimusha.read,

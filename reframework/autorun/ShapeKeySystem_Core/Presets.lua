@@ -23,20 +23,28 @@ local P = {}
 P.BINDING_SCHEMA = "sks.binding/1"
 P.SCULPT_SCHEMA = "sks.sculpt/1"
 
--- 一次扫描内按路径记住读过的绑定文件（含不存在的）：扫描要按部件把同几个位置查好几遍，逐个
--- 读盘会多花几十毫秒。只在 begin_batch / end_batch 之间生效，扫描之外每次都读盘，玩家在游戏
--- 运行时改的文件下次扫描就能看到。调用方拿到的是副本。
-local json_cache
+-- 扫描时按路径记住读过的绑定文件（含不存在的）：扫描要按部件把同几个位置查好几遍，过场切段时
+-- 猎人和其他角色又接连扫描，逐个读盘会多花几十毫秒。记下的内容只在 begin_batch / end_batch 之间
+-- 使用，保留 CACHE_SEC 秒；SKS 自己写文件和手动重扫时作废，玩家在游戏外改的文件至多
+-- CACHE_SEC 秒后的扫描就能看到。调用方拿到的是副本。
+P.CACHE_SEC = 10
+local json_cache, cache_until, in_batch = nil, 0, false
 
-function P.begin_batch() json_cache = {} end
-function P.end_batch() json_cache = nil end
+function P.begin_batch()
+    local now = os.clock()
+    if not json_cache or now >= cache_until then json_cache, cache_until = {}, now + P.CACHE_SEC end
+    in_batch = true
+end
+function P.end_batch() in_batch = false end
+function P.forget_files() json_cache = nil end
 
 local function live_json(path)
-    local data = json_cache and json_cache[path]
+    local cache = in_batch and json_cache or nil
+    local data = cache and cache[path]
     if data == nil then
         data = U.load_json(path)
         if not data or data.deleted == true then data = false end
-        if json_cache then json_cache[path] = data end
+        if cache then cache[path] = data end
     end
     return data and U.copy(data) or nil
 end
@@ -331,6 +339,7 @@ end
 
 -- P.sculpt_errors: { path, id, msg } of the files left out of the list because they are invalid
 function P.load_sculpt()
+    json_cache = nil   -- 重新读盘时绑定文件也一起重读
     local list, errors = {}, {}
     for _, source in ipairs({ "user", "mods" }) do
         local found = {}

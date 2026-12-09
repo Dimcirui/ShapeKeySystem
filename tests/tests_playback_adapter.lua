@@ -67,9 +67,12 @@ local injects, ticks = 0, 0
 A.attach({ inject = function() injects = injects + 1 end,
     tick = function(v) if v then ticks = ticks + 1 end end,
     fail = function(e) error(e) end })
-check(A.hook_ready and update and pre and post, "selected adapter installs motion and face callbacks")
+check(A.hook_ready and update and not pre and not post,
+    "selected adapter installs the motion callback; the face callback waits for a recording or replay")
 local clip = { track = "raw", map = { [1] = 1, [7] = 2 }, hashes = { catalog[1], catalog[7] } }
-A.connect(clip); A.inject({ 0.01, 0.0 })
+A.connect(clip)
+check(pre and post, "the first replay installs the face callback")
+A.inject({ 0.01, 0.0 })
 check(values[0] == 0.01 and values[1] == 0 and #writes == 2, "raw values are written once in engine units")
 pre({ [2] = { get_address = function() return 999 end }, [4] = layer }); post(0)
 check(injects == 0, "another character does not receive replay injection")

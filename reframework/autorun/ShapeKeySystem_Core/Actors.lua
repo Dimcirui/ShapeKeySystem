@@ -9,6 +9,8 @@
 -- - Face and root references live until the next `refresh` or `clear`; API clears them with its
 --   rigs on every release, so none outlives a cutscene teardown or part rebuild.
 
+local Guard = require("ShapeKeySystem_Core.Guard")
+
 local M = { list = {}, wanted = nil, selected = "", player = "", rev = 0 }
 local adapter = nil
 local groups = {}   -- id -> { faces, player }
@@ -39,6 +41,7 @@ end
 -- edited character or its set of faces changed (the primary scan has to run again).
 function M.refresh(name_of, cutscene_drive)
     if not M.enabled() then return false end
+    Guard.hold()
     local before = M.signature()
     local g, order = {}, {}
     local function add(face, player)
