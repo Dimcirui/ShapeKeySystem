@@ -1416,7 +1416,10 @@
   "从捏脸配置导入": "Import from sculpt preset",
   "导入": "Import",
   "选择捏脸配置…": "Pick a sculpt preset…",
-  "集中模式": "Focus mode"
+  "集中模式": "Focus mode",
+  "当前捏脸配置没有这个键组选项": "Not in the current sculpt preset",
+  "＋ 关联键组选项…": "+ Link a key group option…",
+  "组合播放时，这个键组选项里的形态键取选项中的值；值随捏脸配置里的键组更新。组合里自己写的同名键优先": "While the combination plays, the shape keys of this key group option take the option's values, following the key groups of the sculpt preset. Keys the combination sets itself win."
  },
  "untranslated": [
   "Ag国",

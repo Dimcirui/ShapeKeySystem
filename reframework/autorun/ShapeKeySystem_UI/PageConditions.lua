@@ -393,16 +393,35 @@ local function clips_section(ctx, x, y, w)
     local presets = {}
     for _, e in ipairs(st.presets.sculpt or {}) do if (e.hits or 0) > 0 then presets[#presets + 1] = e end end
     s.import = s.import or {}
+    -- key group options a clip can link: the edited character's groups
+    local link_opts, link_labels, option_of = {}, {}, {}
+    for _, g in ipairs(st.sculpt and st.sculpt.key_groups or {}) do
+        option_of[g.name] = {}
+        for _, o in ipairs(g.options or {}) do
+            option_of[g.name][o.name] = o
+            link_opts[#link_opts + 1] = { group = g.name, option = o.name }
+            link_labels[#link_labels + 1] = g.name .. " / " .. o.name
+        end
+    end
     for _, id in ipairs(ids) do
         local c = data.clips[id]
         local open = s.open_clip == id
-        local keys = {}
-        for k in pairs(c.values) do keys[#keys + 1] = k end
+        local keys, count = {}, {}
+        for k in pairs(c.values) do keys[#keys + 1] = k; count[k] = true end
         table.sort(keys)
-        local h = 44 + (open and (40 + #keys * 30 + max(40, (list_h[id] or 34) + 6) + (#presets > 0 and 36 or 0)) or 0)
+        local links = c.groups or {}
+        local n_keys = #keys
+        for _, ln in ipairs(links) do
+            local o = option_of[ln.group] and option_of[ln.group][ln.option]
+            for _, k in ipairs(o and o.keys or {}) do
+                if not count[k.name] then count[k.name] = true; n_keys = n_keys + 1 end
+            end
+        end
+        local h = 44 + (open and (40 + #links * 30 + (#link_opts > 0 and 36 or 0) + #keys * 30
+            + max(40, (list_h[id] or 34) + 6) + (#presets > 0 and 36 or 0)) or 0)
         if visible(cy, h) then
             W.panel_box(x, cy, w, h, playing_set[id] == true)
-            local clicked = W.header(id, x + 8, cy + 9, min(260, w * 0.35), open, L.f("%d 个形态键", #keys))
+            local clicked = W.header(id, x + 8, cy + 9, min(260, w * 0.35), open, L.f("%d 个形态键", n_keys))
             if clicked then
                 if open then s.open_clip = nil else s.open_clip = id end
             end
@@ -441,6 +460,42 @@ local function clips_section(ctx, x, y, w)
                 local c2, v2 = W.slider("fo_" .. id, fx + 36, oy, min(160, w * 0.25), 28, c.fade_out, 0, 3, { step = 0.05, fmt = "%.2fs", value_w = 48 })
                 if c2 then edit(ctx, function(d) d.clips[id].fade_out = v2 end) end
                 oy = oy + 40
+                -- linked key group options: their keys play at the option's fixed values, read from
+                -- the current sculpt config; the combination's own keys below win over them
+                for li, ln in ipairs(links) do
+                    local o = option_of[ln.group] and option_of[ln.group][ln.option]
+                    D.text_mid(L.f("键组「%s」· %s", ln.group, ln.option), x + 20, oy, 28, C.text, W.small(), w * 0.45)
+                    if o then
+                        D.text_mid(L.f("%d 个形态键", #(o.keys or {})), x + w * 0.5, oy, 28, C.muted, W.small())
+                    else
+                        D.text_mid("当前捏脸配置没有这个键组选项", x + w * 0.5, oy, 28, C.faint, W.small(), w * 0.35)
+                    end
+                    if W.tbutton("移除", x + w - tbw("移除") - 10, oy + 3) then
+                        edit(ctx, function(d) table.remove(d.clips[id].groups, li) end)
+                    end
+                    oy = oy + 30
+                end
+                if #link_opts > 0 then
+                    local c7, i7 = W.select("link_" .. id, x + 20, oy + 4, min(320, w * 0.5), 28, link_labels, nil,
+                        { placeholder = "＋ 关联键组选项…" })
+                    W.tooltip("组合播放时，这个键组选项里的形态键取选项中的值；值随捏脸配置里的键组更新。组合里自己写的同名键优先",
+                        x + 20, oy + 4, min(320, w * 0.5), 28)
+                    local pick = c7 and link_opts[i7]
+                    if pick then
+                        local dup = false
+                        for _, ln in ipairs(links) do
+                            if ln.group == pick.group and ln.option == pick.option then dup = true end
+                        end
+                        if not dup then
+                            edit(ctx, function(d)
+                                local g = d.clips[id].groups or {}
+                                d.clips[id].groups = g
+                                g[#g + 1] = { group = pick.group, option = pick.option }
+                            end)
+                        end
+                    end
+                    oy = oy + 36
+                end
                 for _, k in ipairs(keys) do
                     D.text_mid(k, x + 20, oy, 28, C.text, W.small(), w * 0.3)
                     -- values imported from a sculpt preset may be above 1 (sculpt_max)

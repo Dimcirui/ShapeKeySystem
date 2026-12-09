@@ -43,3 +43,25 @@ assert(SKS.call("select_actor",{id="leon"}),"switching away after a pick is not 
 ShapeKeySystemAPI.clear_selection("AVM")
 assert(SKS.call("select_actor",{id="ada"}));tick_n(100)   -- the next file starts with Ada edited
 print("ACTOR_TAB_API_PICK_PASS")
+-- a condition set picked by hand belongs to the character edited then; switching back brings it
+for _,n in ipairs({"leon_set","ada_set"}) do
+ json.dump_file("ShapeKeySystem/user/conditions/"..n..".json",{schema="sks.conditions/1",name=n,clips={},states={}})
+end
+require("ShapeKeySystem_Core.CondExpr").load_all()
+assert(SKS.call("cond_select",{name="ada_set"}))
+assert(SKS.call("select_actor",{id="leon"}));tick_n(100)
+assert(not (SKS.state.conditions.current and SKS.state.conditions.current.id=="ada_set"),
+ "a pick for Ada does not reach Leon, who was never picked for")
+assert(SKS.call("cond_select",{name="leon_set"}))
+assert(SKS.call("select_actor",{id="ada"}));tick_n(100)
+assert(SKS.state.conditions.current and SKS.state.conditions.current.id=="ada_set","Ada keeps her own condition set")
+assert(SKS.call("select_actor",{id="leon"}));tick_n(100)
+assert(SKS.state.conditions.current and SKS.state.conditions.current.id=="leon_set","Leon keeps his own condition set")
+assert(SKS.call("cond_select",{name=""}));tick_n(2)
+assert(SKS.call("select_actor",{id="ada"}));tick_n(100)
+assert(SKS.state.conditions.current and SKS.state.conditions.current.id=="ada_set","picking none for Leon leaves Ada's set")
+assert(SKS.call("select_actor",{id="leon"}));tick_n(100)
+assert(SKS.state.conditions.current==nil,"none picked for Leon stays none, not the global pick")
+assert(SKS.call("select_actor",{id="ada"}));tick_n(100)
+assert(SKS.call("cond_select",{name=""}));tick_n(2)
+print("ACTOR_TAB_CONDITIONS_PASS")
