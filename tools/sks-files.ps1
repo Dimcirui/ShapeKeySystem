@@ -16,6 +16,10 @@ $owned = @(
     "plugins\ShapeKeySystem_Mocap.dll",  # 面捕游戏内接收，由 native\build.ps1 生成
     "plugins\ShapeKeySystem_Native.dll"  # RE4R 面部姿态等原生读取，由 native\build.ps1 生成
 )
+# $owned 里只为清理旧版文件而列出的路径。仓库里没有它们，打包时不要求存在。
+$cleanupOnly = @(
+    "autorun\ShapeKeySystem_Game"
+)
 # 游戏根目录 natives\ 下的文件，相对仓库根目录与游戏根目录；逐个列出，不镜像目录（natives 由许多 mod 共用）
 $ownedNatives = @(
     "natives\STM\GUI\ui_texture\tex_render\rtt_facemirror_00.rtex.6",   # 表情镜的渲染贴图（荒野）
