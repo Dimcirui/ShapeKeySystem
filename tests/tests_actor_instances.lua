@@ -238,6 +238,7 @@ U.load_json = function(path, ...)
     seen[path] = true
     return real_load(path, ...)
 end
+Presets.forget_files()   -- 前面的扫描读过的文件不再沿用，这一次从盘上读
 M.refresh_soon(); run(1)
 U.load_json = real_load
 check(next(seen) ~= nil and repeated == 0, "one scan reads each binding file once")
