@@ -1230,6 +1230,7 @@
   "提醒更新过旧的 REFramework": "Warns about an outdated REFramework",
   "REFramework 菜单里可以弹出可视化界面": "The panel can be opened from the REFramework menu",
   "RE4R 新增持械、武器类型和合成条件，每帧开销大幅降低": "RE4R: weapon-raised, held-weapon and merged conditions; much lower per-frame cost",
+  "新增性能模式；荒野扫描和过场切段的卡顿明显减轻": "New performance mode; much less stutter from scans and cutscene changes in Wilds",
   "新增 Repi 表情配置；RE4R 未标定角色使用通用表情配置": "New Repi profile; RE4R characters without their own calibration use a generic profile",
   "荒野 NPC 可独立配置和驱动": "Wilds: NPCs get their own setup and are driven",
   "荒野每帧开销减半；条件只读取规则用到的部分；RE9 照相模式可驱动": "Wilds: per-frame cost halved; conditions read only what the rules use; RE9 photo mode is driven",

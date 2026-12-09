@@ -7,10 +7,11 @@
 local V = {}
 
 V.name = "ShapeKeySystem"
-V.number = "1.25.0"
+V.number = "1.26.0"
 V.author = "Dimcirui, MK, funnyguyz, Kevin, Motoka, Moon"
 
 V.history = {
+    { version = "1.26.0", notes = "新增性能模式；荒野扫描和过场切段的卡顿明显减轻" },
     { version = "1.25.0", notes = "新增 Repi 表情配置；RE4R 未标定角色使用通用表情配置" },
     { version = "1.24.0", notes = "荒野 NPC 可独立配置和驱动" },
     { version = "1.23.0", notes = "荒野每帧开销减半；条件只读取规则用到的部分；RE9 照相模式可驱动" },
