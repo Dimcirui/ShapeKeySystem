@@ -81,6 +81,7 @@ function M.refresh(name_of, cutscene_drive)
     end)
     M.list = list
     M.rev = M.rev + 1
+    if adapter.actor_search then adapter.actor_search.cast(g, address) end
     return M.signature() ~= before
 end
 

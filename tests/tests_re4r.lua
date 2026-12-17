@@ -236,10 +236,9 @@ check(A.is_face(node("Leon costume","/Character/cha005/10/cha005_10.mesh.2211087
 check(A.actor_of(ashley_head)=="ashley" and A.model_of("cha100_10")=="ashley" and A.model_of("chi300_10")=="hunk"
     and A.model_of("ashley")=="ashley", "people without a calibration have their own id and model folder")
 local ah2=A.bind(ashley_head,{A.raw.parse("jawOpen")})
-local P2={}
-A.read(ah2,P2,1)
-check(ah2.uncalibrated and next(P2)==nil and next(A.eye_joints(ashley_head))==nil,
-    "a person without a calibration reads no expression and no gaze, never with Leon's calibration")
+A.read(ah2,{},1)
+check(ah2.calibration and ah2.calibration.generic and not ah2.uncalibrated,
+    "a person without a dedicated calibration uses the generic one")
 -- the player is a person without a calibration (Ashley's chapters, Mercenaries): she is the primary character
 local leon_resource=m.getMesh
 m.getMesh=function() return {call=call,get_ResourcePath=function() return "/Character/cha100/10/cha100_10.mesh.221108797" end} end
@@ -493,6 +492,57 @@ local saved_find=sdk.find_type_definition
 sdk.find_type_definition=function(name) if name=="chainsaw.CharacterManager" then return nil end; return saved_find(name) end
 check(A.init()==false,"missing game-specific type rejects adapter initialization")
 sdk.find_type_definition=saved_find
+do
+    local Cutscene = require("ShapeKeySystem_Games.RE4R.Cutscene")
+    local playing = Cutscene.playing
+    Cutscene.playing = function() return true end
+    local enabled, continuous = A.instances_ready(true)
+    check(enabled and continuous and not A.instances_ready(false), "timeline keeps background expressions live only with cutscene drive")
+    Cutscene.playing = function() return false end
+    check(not select(2, A.instances_ready(true)), "gameplay restores the view and distance checks")
+    Cutscene.playing = playing
+end
+do
+    local key = "ShapeKeySystem_Games.RE4R.ActorSearch"
+    local perf = require("ShapeKeySystem_Core.Perf")
+    local saved, clock, lookup, hook = package.loaded[key], perf.clock, sdk.find_type_definition, sdk.hook
+    local now, callbacks = 0, {}
+    perf.clock = function() return now end
+    package.loaded[key] = nil
+    local search = require(key)
+    sdk.find_type_definition = function() return nil end
+    check(not search.install(), "missing head hooks keep the periodic search")
+    sdk.find_type_definition = function() return { get_method = function(_, name) return name end } end
+    sdk.hook = function(name, fn) callbacks[name] = fn end
+    check(search.install() and search.due(true), "initial search with lifecycle hooks")
+    now = 25
+    check(not search.due(false), "an unchanged scene waits for the backup search")
+    for i = 1, 100 do callbacks.registerHead() end
+    check(not search.due(false), "registration burst waits for the new head")
+    now = 25.1
+    check(search.due(false) and not search.due(false), "registration burst schedules a single first search")
+    now = 27
+    search.due(false)
+    callbacks.setPuppetList()
+    search.rebuilt()
+    check(not search.due(true), "part rebuild delays the search")
+    now = 27.05
+    check(search.due(true), "search after the rebuild")
+    local cast = { ada = { faces = { 1 } } }
+    search.cast(cast, tostring)
+    now = 27.41
+    check(search.due(false), "timeline retries while the cast loads")
+    search.cast(cast, tostring)
+    search.written()
+    search.due(false)
+    now = 28.43
+    check(search.due(false), "one last search after stable background writes")
+    now = 29.5
+    check(not search.due(false), "a stable timeline stops retrying")
+    now = 59
+    check(search.due(false), "backup search after 30 seconds")
+    package.loaded[key], perf.clock, sdk.find_type_definition, sdk.hook = saved, clock, lookup, hook
+end
 print("RE4R ASSERTIONS:",assertions)
 print("RE4R FAILS:",failures)
 assert(failures==0,"RE4R integration failures")
