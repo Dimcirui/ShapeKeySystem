@@ -44,7 +44,9 @@ end
 
 local function ready(options)
     if not adapter or not adapter.additional_faces then return false end
-    return options.enabled and adapter.instances_ready(options.cutscene_drive) == true
+    if not options.enabled then return false end
+    local allowed, in_cutscene = adapter.instances_ready(options.cutscene_drive)
+    return allowed == true, in_cutscene == true
 end
 
 local function identity(rig)
@@ -393,7 +395,7 @@ local function has_work(rig)
 end
 
 -- index: the rig's place in `rigs`; rigs update on staggered frames when the interval is above 1.
-local function drive(rig, options, index)
+local function drive(rig, options, index, in_cutscene)
     if not has_work(rig) then return true end
     if not valid(rig) then return false end
     if rig.params == nil and rig.bind_keys then rig.params = adapter.bind(rig.face, rig.bind_keys) end
@@ -404,7 +406,7 @@ local function drive(rig, options, index)
     local first = rig.prog.n > 0 and rig.W[1] == nil
     local update = interval == 1 or (frame + index) % interval == 0 or first
     -- 远处或画面外（options.paused）沿用上次的权重
-    if update and not first and options.paused and options.paused(rig) then update = false end
+    if update and not first and not in_cutscene and options.paused and options.paused(rig) then update = false end
     if options.expression_enabled ~= false then
         if update then
             for key in pairs(rig.P) do rig.P[key] = nil end
@@ -439,7 +441,13 @@ local function drive(rig, options, index)
     for _, target in ipairs(rig.targets) do
         if not Guard.mesh_ready(target.mesh) then target.stable = 0
         elseif target.stable < Guard.STABLE_FRAMES then target.stable = target.stable + 1
-        else Writer.write_target(target, out, false, options.epsilon, target.base, Sculpt.mix, skip) end
+        else
+            local writes = Writer.write_target(target, out, false, options.epsilon, target.base, Sculpt.mix, skip)
+            if adapter.actor_search then
+                if writes > 0 then rig.has_written = true end
+                if rig.has_written then adapter.actor_search.written() end
+            end
+        end
     end
     for _, target in ipairs(rig.manual) do
         if not Guard.mesh_ready(target.mesh) then target.stable = 0
@@ -491,7 +499,7 @@ function M.tick(current_frame, options)
         end
         M.release("总开关关闭")
     end
-    local ok, allowed = pcall(ready, options)
+    local ok, allowed, in_cutscene = pcall(ready, options)
     if not ok or not allowed then
         if #rigs > 0 then M.release("实例驱动暂停") end
         return
@@ -511,7 +519,11 @@ function M.tick(current_frame, options)
         if not scanned then M.release("实例扫描中断"); M.state.errors = {tostring(why)}; return end
     end
     for i = #rigs, 1, -1 do
-        local driven, alive = pcall(drive, rigs[i], options, i)
+        local rig = rigs[i]
+        local idle = adapter.actor_search and #rig.targets == 0 and #rig.manual == 0
+            and not (rig.actor and Drivers.actor_values[rig.actor]) and not next(rig.driven)
+        local driven, alive = true, true
+        if not idle then driven, alive = pcall(drive, rig, options, i, in_cutscene) end
         if not driven or not alive then
             if not driven then M.state.errors[#M.state.errors+1] = tostring(alive) end
             table.remove(rigs, i)

@@ -1897,9 +1897,14 @@ local function tick()
     local face = C.rigs[1] and C.rigs[1].face
     NativeSignals.tick(SKS.adapter, (face or not cutscene) and true or "hold", { face = face })
     lap("recorder")
-    if actors_ready and Actors.enabled() and f >= (C.actors_at or 0) then
-        C.actors_at = f + 60
-        refresh_actors()
+    if actors_ready and Actors.enabled() then
+        local search = SKS.adapter.actor_search
+        local due = f >= (C.actors_at or 0)
+        if search then due = search.due(due) end
+        if due then
+            C.actors_at = search and math.huge or f + 60
+            refresh_actors()
+        end
     end
     lap("actor_list")
     local o = actor_opts
@@ -2184,6 +2189,7 @@ function cmds.hold_audit(a)
 end
 
 function cmds.rescan()
+    if SKS.adapter.actor_search then C.actors_at = C.frame end
     -- 显式重扫同时丢掉骨骼引用，同地址重建的模型也须重新采集中性姿势。
     FaceHold.release(true)
     Scene.clear_channel_cache()
@@ -3309,6 +3315,8 @@ function SKS.on_segment(index)
 end
 
 function SKS.on_rebuilt()
+    local search = SKS.adapter and SKS.adapter.actor_search
+    if search then search.rebuilt() end
     ActorInstances.release("actor lifecycle changed")
     Actors.clear(); Scene.override = nil; C.actors_at = C.frame
     Trail.event("hook rebuilt (rigs %d)", #C.rigs)

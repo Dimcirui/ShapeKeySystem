@@ -15,6 +15,7 @@ local BoneHold = require("ShapeKeySystem_Games.RE4R.BoneHold")
 local Conditions = require("ShapeKeySystem_Games.RE4R.Conditions")
 local Playback = require("ShapeKeySystem_Games.RE4R.Playback")
 local Cutscene = require("ShapeKeySystem_Games.RE4R.Cutscene")
+local ActorSearch = require("ShapeKeySystem_Games.RE4R.ActorSearch")
 local FaceMirror = require("ShapeKeySystem_Games.FaceMirror")
 local L = require("ShapeKeySystem_Core.I18n")
 local A = { id = "re4", name = "Resident Evil 4", strict_bounds = true, hash_names = true, hash_item_only = true,
@@ -234,7 +235,8 @@ end
 function A.instances_ready(cutscene_drive)
     local playing = Cutscene.playing()
     if playing and cutscene_drive == false then return false end
-    return A.primary_ready() or playing == true
+    -- The timeline camera can be far from the player even in a close-up.
+    return A.primary_ready() or playing == true, playing == true
 end
 function A.face_rank(face) return path(face):match("_10[_%w]*%.mesh") and 2 or 1 end
 function A.is_part() return false end
@@ -478,6 +480,7 @@ function A.init(events)
     local ready, why = Cutscene.init()
     if not ready then return false, why end
     if events and events.rebuilt then
+        A.actor_search = ActorSearch.install()
         local work = sdk.find_type_definition("chainsaw.TimelineEventWork")
         for _, name in ipairs({"play", "skip", "unload", "changeEventPhase"}) do
             local method = work and work:get_method(name)
