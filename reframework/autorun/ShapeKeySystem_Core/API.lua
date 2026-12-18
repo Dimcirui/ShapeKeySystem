@@ -968,12 +968,14 @@ local function apply_tuning(force)
     for _, k in ipairs(EYE_TUNING) do cfg.eyes[k] = eyes[k] end
     if SKS.adapter.scoped_bindings then cfg.eyes.neutral = eyes.neutral end
     recompute_gains()
+    C.tuning_rev = (C.tuning_rev or 0) + 1
     build_expression_state(); build_eyes_state(); build_tuning_state()
     if path then log("tuning from %s", path) end
 end
 
 -- an edit of gains / gaze: per part while a binding is in effect, else straight to settings
 local function tuning_changed()
+    C.tuning_rev = (C.tuning_rev or 0) + 1
     if C.tuning.source == "binding" then
         C.tuning.dirty = true
         build_tuning_state()
@@ -1831,6 +1833,7 @@ end
 -- 不再每帧复制眼部设置。
 -- 引擎能直接给出通道名时（荒野）不建名字哈希表：首次建表要把所有已知名字哈希一遍
 local actor_opts = { tuning = function() return fallback_tuning() end,
+    tuning_rev = function() return C.tuning_rev or 0 end,
     known = function() return (not Writer.M_CNAME or SKS.adapter.hash_names) and known_names() or nil end }
 local actor_now = 0
 local function player_root() return SKS.adapter.primary_root and SKS.adapter.primary_root() end
@@ -3246,7 +3249,10 @@ function SKS.init(adapter)
     if type(saved) == "table" then I18n.set(saved.language) end
     ActorInstances.init(adapter)
     Actors.init(adapter)
-    if Actors.enabled() then ActorInstances.faces = Actors.instance_faces end
+    if Actors.enabled() then
+        ActorInstances.faces = Actors.instance_faces
+        ActorInstances.faces_rev = function() return Actors.rev end
+    end
     for k in pairs(selections) do selections[k] = nil end
     C.sel_actor, C.actor_choices = nil, {}
     -- 后台也用同一份手选记录，切走时角色继续按当前配置写入。

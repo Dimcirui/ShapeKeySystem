@@ -269,6 +269,29 @@ do
     M.init(adapter)
     options.enabled = false
 end
+-- 定期复查：版本号和身份没变时不读角色列表、不序列化调参；调参版本一变，下次复查就完整比较
+do
+    options.enabled = true
+    local rev, reads = 1, 0
+    M.faces = function() reads = reads + 1; return actors end
+    M.faces_rev = function() return 7 end
+    options.tuning_rev = function() return rev end
+    M.init(adapter); M.refresh_soon()
+    for frame = 1000, 1060 do M.tick(frame, options) end
+    local first = reads
+    for frame = 1061, 1540 do M.tick(frame, options) end
+    local idle = reads - first
+    rev = 2
+    for frame = 1541, 1601 do M.tick(frame, options) end
+    local after = reads - first - idle
+    M.refresh_soon(); M.tick(1602, options); M.tick(1603, options)
+    local forced = reads - first - idle - after
+    check(first == 1 and idle <= 1 and after == 1 and forced == 1,
+        "the periodic check skips while nothing changed (one full check in ten), and a tuning edit or refresh_soon checks in full")
+    M.faces, M.faces_rev, options.tuning_rev = nil, nil, nil
+    M.init(adapter)
+    options.enabled = false
+end
 -- 全场景搜索的检查缓存（Core/MotionScan）
 do
     local MotionScan = require("ShapeKeySystem_Core.MotionScan")
