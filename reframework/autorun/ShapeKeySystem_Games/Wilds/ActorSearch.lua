@@ -1,18 +1,14 @@
 -- ShapeKeySystem: schedule MH Wilds character searches after scene changes.
 --
--- Story NPCs do not respawn within a scene: a search after each load (retried while they stream
--- in), after another hunter's equipment build, and when the NPC manager reports an NPC coming or
--- going (one cheap read every 60 frames) replaces the full search that ran every 60 frames. Cutscenes keep the
+-- Story NPCs do not respawn within a scene: a search after each map change and gate change (Core
+-- forces those), after another hunter's equipment build, and when the NPC manager reports an NPC
+-- coming or going (one cheap read every 60 frames) replaces the full search that ran every 60 frames. Cutscenes keep the
 -- periodic search: their actors are switched on and off from shot to shot.
 local Search = require("ShapeKeySystem_Core.ActorSearch")
 local M = {}
+-- No hooks on app.EnvironmentManager's load events: they may run on the loading thread, and a
+-- load got stuck while SKS and other scripts hooked them.
 
-local LOAD_HOOKS = {
-    { "app.EnvironmentManager", "evSceneLoadBefore" },
-    { "app.EnvironmentManager", "evSceneLoadEnd" },
-    { "app.EnvironmentManager", "evLoadBeforeFT" },
-    { "app.EnvironmentManager", "setupExFieldFromLoadEnd" },
-}
 local NPC_CHECK_FRAMES = 60
 
 -- kind(): the adapter's scene kind ("stable", "setup", "load", "playing")
@@ -42,7 +38,6 @@ function M.install(kind, npc_key)
         return due(forced)
     end
 
-    for _, h in ipairs(LOAD_HOOKS) do Search.hook(h[1], h[2], S.sequence) end
     return S
 end
 

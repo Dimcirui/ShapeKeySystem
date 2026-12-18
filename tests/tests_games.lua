@@ -623,7 +623,6 @@ do
     check(not frames(120), "Wilds search: an unchanged scene does not search")
     npcs = "b"
     check(frames(60), "Wilds search: an NPC coming or going searches")
-    check(hooks.evSceneLoadEnd ~= nil, "Wilds search: hooks the scene load")
     kind = "playing"
     check(S.periodic() and S.due(true) and not S.due(false), "Wilds search: cutscenes follow Core's 60-frame search")
 end
