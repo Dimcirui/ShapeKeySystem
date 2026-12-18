@@ -1607,11 +1607,29 @@ function link_base_keys()
     end
 end
 
--- 场景 NPC 的自动表情：不读游戏的表情，只有各自错开的自动眨眼（时长取自动表情的眨眼设置），
--- 其余信号为 0。信号值 v 写成 P = (v - b) / a，与读到的原始值同一刻度。
+-- 场景 NPC 的自动表情（游戏中）：各自错开的自动眨眼（时长取自动表情的眨眼设置）。
+-- keep_mouth：NPC_NEAR 米内，读到的嘴部信号保留，只换掉眉眼（adapter.upper_face）；否则全部为 0。
+-- 信号值 v 写成 P = (v - b) / a，与读到的原始值同一刻度。
 local AUTO_BLINK_MIN, AUTO_BLINK_MAX = 3.0, 7.0
-local function auto_signals(rig, P)
-    for k in pairs(P) do P[k] = nil end
+local NPC_NEAR = 5
+-- the next blink gap from the rig's own LCG (b.seed)
+local function auto_gap(b)
+    b.seed = (b.seed * 1103515245 + 12345) % 2147483648
+    return AUTO_BLINK_MIN + b.seed / 2147483648 * (AUTO_BLINK_MAX - AUTO_BLINK_MIN)
+end
+local function auto_signals(rig, P, keep_mouth)
+    local upper = SKS.adapter.upper_face
+    if keep_mouth and upper then
+        for k in pairs(P) do if upper(k) then P[k] = nil end end
+    else
+        for k in pairs(P) do P[k] = nil end
+    end
+    if rig.angles then
+        for _, side in ipairs({ "L", "R" }) do
+            local a = rig.angles[side]
+            if a then a[1], a[2] = 0, 0 end
+        end
+    end
     local now = clock()
     local b = rig.auto_blink
     if not b then
@@ -1620,17 +1638,13 @@ local function auto_signals(rig, P)
         b = { seed = ((ok and tonumber(addr) or 0) + math.floor(now * 1000)) % 2147483648 }
         rig.auto_blink = b
     end
-    local function rand()
-        b.seed = (b.seed * 1103515245 + 12345) % 2147483648
-        return b.seed / 2147483648
-    end
-    if not b.at then b.at = now + AUTO_BLINK_MIN + rand() * (AUTO_BLINK_MAX - AUTO_BLINK_MIN) end
+    if not b.at then b.at = now + auto_gap(b) end
     local bc = Proc.config().blink
     local speed = Proc.config().speed or 1
     local close, hold, open = bc.close / speed, bc.hold / speed, bc.open / speed
     local t, v = now - b.at, 0
     if t >= close + hold + open then
-        b.at = now + AUTO_BLINK_MIN + rand() * (AUTO_BLINK_MAX - AUTO_BLINK_MIN)
+        b.at = now + auto_gap(b)
     elseif t >= 0 then
         if t < close then v = t / close elseif t < close + hold then v = 1 else v = 1 - (t - close - hold) / open end
     end
@@ -1652,9 +1666,23 @@ local function drive(rig, primary, index)
     local interval = math.floor(tonumber(cfg.expression_interval) or 1)
     local update = expr_on and (interval <= 1 or (C.frame + index) % interval == 0
         or (prog.n > 0 and rig.W[1] == nil) or (rig.primary and rig.playback_epoch ~= Playback.epoch))
-    local auto = rig.minor and cfg.npc_auto_expression ~= false and C.last_gate == "stable"
-    if update and auto then
-        auto_signals(rig, P)
+    -- 场景 NPC：游戏中远处或画面外暂停，NPC_NEAR 米外只有自动眨眼，NPC_NEAR 米内读嘴部。
+    -- 性能模式下任何时候（含过场、不论开关）都只用自动眨眼；关闭表情时 update 已为 false
+    local perf = cfg.performance_mode == true
+    local gameplay = C.last_gate == "stable"
+    local minor = rig.minor and (perf or (cfg.npc_auto_expression ~= false and gameplay))
+    local near = false
+    if minor and gameplay then
+        if rig.W[1] ~= nil and ActorView.paused(rig, clock(), SKS.adapter.primary_root) then
+            update = false
+        else
+            local d = ActorView.distance_of(rig)
+            near = not perf and d ~= nil and d <= NPC_NEAR
+        end
+    end
+    if update and minor then
+        if near then X.read(rig, P, C.inv_full, false, cfg.eyes, false) end
+        auto_signals(rig, P, near)
     elseif update then
         X.read(rig, P, C.inv_full, primary and C.want_signals and state.runtime.ui_open, cfg.eyes, rig.use_eyes)
         if primary then Mocap.drive_signals(rig, P, cfg.eyes.full_deg.yaw, cfg.eyes.full_deg.pitch) end

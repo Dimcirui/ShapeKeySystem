@@ -185,6 +185,16 @@ function A.minor_root(root)
     return name:find("NPC", 1, true) == 1 and not NPC_BY_ROOT[name]
 end
 
+-- 眉眼的原始通道（降频后抽搐最明显）：fcParam 1-22 眨眼、睁大、眯眼、视线、眉毛，101-108 与
+-- 111-114 眼睑和眉毛的原生通道，以及眉、眼、下眼睑的骨骼信号
+function A.upper_face(key)
+    if type(key) ~= "number" then return false end
+    if key <= 200 then return key <= 22 or (key >= 101 and key <= 108) or (key >= 111 and key <= 114) end
+    local label = A.raw.label(key)
+    return type(label) == "string" and (label:find("^bone%.brow") or label:find("^bone%.eye")
+        or label:find("^bone%.lowerLid")) ~= nil
+end
+
 -- ShapeKeySystem_Native.dll 一次调用列出带 fcParam_001 的 Motion 变换；没有 DLL 时为 nil
 function A.scene_face_candidates()
     local native = rawget(_G, "sks_native")

@@ -361,6 +361,8 @@ do
     V.reset(); V.distance, V.offscreen = 20, true
     local near, far = {face = obj(5, 0, 0)}, {face = obj(30, 0, 0)}
     check(not V.paused(near, 1, player_of) and V.paused(far, 1, player_of), "an actor beyond the distance pauses, a near one does not")
+    check(math.abs((V.distance_of(near) or 0) - 5) < 1e-6 and math.abs((V.distance_of(far) or 0) - 30) < 1e-6,
+        "the distance to the player is kept for each actor")
     screen = nil
     check(not V.paused(near, 1.05, player_of), "a result holds for the refresh interval")
     check(not V.paused(near, 1.2, player_of), "one sample off screen does not pause yet")
