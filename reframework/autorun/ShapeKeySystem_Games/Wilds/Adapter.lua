@@ -19,6 +19,7 @@ local L = require("ShapeKeySystem_Core.I18n")
 local Perf = require("ShapeKeySystem_Core.Perf")
 local Profile = require("ShapeKeySystem_Core.Profile")
 local MotionScan = require("ShapeKeySystem_Core.MotionScan")
+local ActorSearch = require("ShapeKeySystem_Games.Wilds.ActorSearch")
 
 local A = {
     id = "mhwilds",
@@ -272,6 +273,20 @@ function A.additional_faces(cutscene_drive)
     return faces
 end
 
+-- 剧情 NPC 是否在场的签名，变化时重新搜索其他角色（ActorSearch 每秒读一次）
+local function npc_key()
+    local mgr = sdk.get_managed_singleton("app.NpcManager")
+    if not mgr then return "" end
+    local out = {}
+    for i, npc in ipairs(NPCS) do
+        local info = mgr:call("findNpcInfo_NpcId(System.Int32)", npc.id)
+        local obj = info and info:call("get_CharacterValid") and info:call("get_Object")
+        local ok, addr = pcall(function() return obj and obj:get_address() end)
+        out[i] = not obj and "-" or ok and tostring(addr) or "+"
+    end
+    return table.concat(out, ",")
+end
+
 function A.instances_ready(cutscene_drive)
     return actor_scene_kind == "stable" or (actor_scene_kind == "playing" and cutscene_drive == true)
 end
@@ -317,6 +332,13 @@ local SIG_FULL_EVERY = 6
 function A.signature(root)
     local owner = npc_roots[root]
     local ok, root_addr, key = pcall(function()
+        local addr = root:get_address()
+        -- ShapeKeySystem_Native.dll 一次列出全部地址，省去逐个调用 get_Child / get_Next
+        local native = rawget(_G, "sks_native")
+        if type(native) == "table" and type(native.child_key) == "function" then
+            local k = native.child_key(addr, owner ~= nil)
+            if type(k) == "string" then return addr, owner and (tostring(owner.face) .. "," .. k) or k end
+        end
         local addrs = {}
         if owner then
             addrs[1] = owner.face
@@ -569,6 +591,20 @@ function A.gate(frame)
     return true, nil, nil, frame % 5 == 0 and current_stage() or nil
 end
 
+-- root transform address of a hunter that is not the master hunter; nil for the master hunter or
+-- when either cannot be read
+local function other_hunter_root(addr)
+    local ok, master = pcall(function()
+        return sdk.get_managed_singleton("app.PlayerManager"):call("getMasterPlayer")
+            :get_field("<Character>k__BackingField"):get_address()
+    end)
+    if not ok or not master or master == addr then return nil end
+    local found, root = pcall(function()
+        return sdk.to_managed_object(addr):call("get_GameObject"):call("get_Transform"):get_address()
+    end)
+    return found and root or nil
+end
+
 local function hook_post(type_name, method, fn)
     pcall(function()
         local t = sdk.find_type_definition(type_name)
@@ -585,8 +621,9 @@ local function hook_cutscene(T_DEMO, events)
             local m = T_DEMO:get_method(name)
             if m then
                 sdk.hook(m, function()
-                    MotionScan.reset(cutscene_motions)
-                    pcall(events.release, name:match("^[%w_]+"))
+                    -- requestStop 在每次怪物受击时都会调用，没有过场时 Core 直接返回 false
+                    local ok, released = pcall(events.release, name:match("^[%w_]+"))
+                    if not ok or released ~= false then MotionScan.reset(cutscene_motions) end
                 end, nil)
             end
         end)
@@ -622,12 +659,33 @@ function A.init(events)
     _, A.bones_error = load_bones()
 
     hook_cutscene(T_DEMO, events)
-    -- any hunter rebuilt its equipment: the meshes may be new even when the part names are not
-    hook_post("app.HunterCharacter", "onEquipBuildEnd", events.rebuilt)
+    -- any hunter rebuilt its equipment: the meshes may be new even when the part names are not.
+    -- Another hunter (other players, hub hunters) passes its root transform address: Core lets go
+    -- of that hunter alone. The master hunter, or a hunter that cannot be told apart, passes nil.
+    pcall(function()
+        local t = sdk.find_type_definition("app.HunterCharacter")
+        local m = t and t:get_method("onEquipBuildEnd")
+        if not m then return end
+        local this_addr
+        sdk.hook(m, function(args)
+            this_addr = nil
+            pcall(function() this_addr = sdk.to_int64(args[2]) end)
+        end, function(r)
+            local addr = this_addr
+            this_addr = nil
+            local other = addr and other_hunter_root(addr)
+            pcall(events.rebuilt, other)
+            if A.actor_search then A.actor_search.changed() end
+            return r
+        end)
+    end)
     for _, e in ipairs({ { "app.GUI010100", "onOpen" }, { "app.GUI010101", "onOpen" },
                          { "app.GUI010102", "onOpen" }, { "app.GUI010102", "onClose" } }) do
         local name, open = e[1]:sub(5), e[2] == "onOpen"
         hook_post(e[1], e[2], function() events.menu(name, open) end)
+    end
+    if events.rebuilt then
+        A.actor_search = ActorSearch.install(function() return actor_scene_kind end, npc_key)
     end
     -- the guild card preview hunter spawns some time after onOpen
     hook_post("app.GUI040200", "onOpen", function() events.preview(true) end)

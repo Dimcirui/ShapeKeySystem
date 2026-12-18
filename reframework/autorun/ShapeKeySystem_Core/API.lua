@@ -308,6 +308,8 @@ local MENU_SCAN_FRAMES = 180
 -- rescan delay after a part or mesh change while driving: meshes found again resume writing at once
 -- (their warm-up survives the drop in C.warm), new ones still warm up
 local QUICK_RESCAN = 2
+-- another hunter's equipment rebuilds: longest wait for the rescan while they keep coming
+local OTHER_SCAN_MAX_WAIT = 120
 
 local function drop_rigs(reason, rescan_after)
     -- 角色接连卸载时（离开据点、换装），每次快速重扫都会被下一个卸载打断：相隔不到 SETTLE_FRAMES
@@ -1870,6 +1872,8 @@ local function tick()
     if stage ~= nil then
         if C.stage ~= nil and C.stage ~= stage then
             drop_rigs(string.format("map changed (%d -> %d)", C.stage, stage), Guard.SETTLE_FRAMES)
+            local search = SKS.adapter.actor_search
+            if search and search.sequence then search.sequence() end
             -- 同地址的表情目标也须在新地图重新预热，然后才能绑定部件骨骼。
             C.warm = nil
         end
@@ -1916,7 +1920,8 @@ local function tick()
         local due = f >= (C.actors_at or 0)
         if search then due = search.due(due) end
         if due then
-            C.actors_at = search and math.huge or f + 60
+            -- search.periodic: the adapter keeps the 60-frame search for now (Wilds cutscenes)
+            C.actors_at = (search and not (search.periodic and search.periodic())) and math.huge or f + 60
             refresh_actors()
         end
     end
@@ -1968,6 +1973,11 @@ local function tick()
         end
     elseif f % 30 == 0 and #C.rigs == 0 and #C.scan_at == 0 and Scene.runtime_signature(Scene.primary_root()) ~= C.sig then
         request_rescan(Guard.SETTLE_FRAMES)
+    end
+    -- 其他猎人重建装备：最后一次之后 SETTLE_FRAMES 帧重扫一次，连续不断时最多等 OTHER_SCAN_MAX_WAIT 帧
+    if C.other_scan_at and (f >= C.other_scan_at or f - C.other_rebuilt_at >= OTHER_SCAN_MAX_WAIT) then
+        C.other_scan_at, C.other_rebuilt_at = nil, nil
+        request_rescan(1)
     end
     local due = false
     for i = #C.scan_at, 1, -1 do
@@ -3314,7 +3324,6 @@ end
 
 -- skip / stop / unload (pre-hook): let go before the game destroys the cutscene actors
 function SKS.on_release(reason)
-    Trail.event("hook %s (cs active %s, released %s, rigs %d)", tostring(reason), tostring(CS.active), tostring(CS.released), #C.rigs)
     -- MH Wilds calls requestStop on every monster hit, cutscene or not (HP loss from equipment
     -- skills does not); releasing there blanked the face for a full rescan delay. With no
     -- cutscene and only the master hunter driven nothing is torn down, so stop / skip are ignored.
@@ -3323,8 +3332,10 @@ function SKS.on_release(reason)
     if reason ~= "unload" and C.last_gate == "stable" then
         local all_primary = true
         for _, r in ipairs(C.rigs) do if not r.primary then all_primary = false end end
-        if all_primary then Trail.event("hook %s ignored: no cutscene", tostring(reason)); return end
+        -- 每次受击都会走到这里：不写日志，直接返回
+        if all_primary then return false end
     end
+    Trail.event("hook %s (cs active %s, released %s, rigs %d)", tostring(reason), tostring(CS.active), tostring(CS.released), #C.rigs)
     zero_ready_targets(reason)   -- the meshes are still valid in the pre-hook
     CS.released, CS.released_at = true, C.frame
     CS.status = tostring(reason) .. ": released until the next segment"
@@ -3332,6 +3343,7 @@ function SKS.on_release(reason)
     C.scan_at = {}
     -- in case the game never reports the cutscene as busy afterwards
     if not CS.active then request_rescan(Guard.SETTLE_FRAMES * 4) end
+    return true
 end
 
 -- a cutscene segment starts (pre-hook)
@@ -3343,7 +3355,27 @@ function SKS.on_segment(index)
     C.scan_at = {}
 end
 
-function SKS.on_rebuilt()
+-- other_root: transform address of another hunter whose equipment was rebuilt (other players and
+-- the hunters in the gathering hub). In stable gameplay only the rigs on that hunter are let go,
+-- the master hunter keeps driving and nothing runs a full GC; one rescan follows the last of a
+-- burst (a hub fills with hunters over several seconds).
+function SKS.on_rebuilt(other_root)
+    if other_root and C.last_gate == "stable" and not C.menu and not C.preview_open and not C.cs_scene_search then
+        local light = true
+        for i = #C.rigs, 1, -1 do
+            local r = C.rigs[i]
+            if not r.primary and r.parent and root_address(r.parent) == other_root then
+                if not retire_rig(i, r.label .. ": equipment rebuilt") then light = false; break end
+            end
+        end
+        if light then
+            local search = SKS.adapter and SKS.adapter.actor_search
+            if search and search.changed then search.changed() end
+            C.other_rebuilt_at = C.other_rebuilt_at or C.frame
+            C.other_scan_at = C.frame + Guard.SETTLE_FRAMES
+            return
+        end
+    end
     local search = SKS.adapter and SKS.adapter.actor_search
     if search then search.rebuilt() end
     ActorInstances.release("actor lifecycle changed")

@@ -583,6 +583,51 @@ do
     check(seen == "Player_Face|ch03_003_0013", "Wilds signature: a reused address is caught by the periodic full read")
 end
 
+-- Wilds part signature with ShapeKeySystem_Native.dll: one child_key call replaces the child walk
+do
+    local calls, key, reads = 0, "0x1,0x2,", 0
+    local saved = rawget(_G, "sks_native")
+    _G.sks_native = { child_key = function(addr, recursive)
+        calls = calls + 1
+        assert(addr == 0x60 and recursive == false)
+        return key
+    end }
+    local go = { call = function(_, m) if m == "get_Name" then reads = reads + 1; return "Player_Face" end end }
+    local face = { get_address = function() return 0x1 end, call = function(_, m) if m == "get_GameObject" then return go end end }
+    local walks = 0
+    local root = { get_address = function() return 0x60 end,
+        call = function(_, m) if m == "get_Child" then walks = walks + 1; return face end end }
+    local s1 = Wilds.signature(root)
+    local w1, r1 = walks, reads
+    local s2 = Wilds.signature(root)
+    check(s1 == "Player_Face" and s2 == s1 and walks == w1 and reads == r1 and calls == 2,
+        "Wilds signature: the plugin's child list decides that nothing changed")
+    key = "0x1,0x3,"
+    Wilds.signature(root)
+    check(reads > r1, "Wilds signature: a new child list from the plugin reads the names again")
+    _G.sks_native = saved
+end
+
+-- Wilds character search: NPC changes and loads schedule it, cutscenes keep the 60-frame search
+do
+    local WS = require("ShapeKeySystem_Games.Wilds.ActorSearch")
+    local kind, npcs, hooks = "stable", "a", {}
+    local lookup, hook = sdk.find_type_definition, sdk.hook
+    sdk.find_type_definition = function() return { get_method = function(_, name) return name end } end
+    sdk.hook = function(name, fn) hooks[name] = fn end
+    local S = WS.install(function() return kind end, function() return npcs end)
+    sdk.find_type_definition, sdk.hook = lookup, hook
+    S.due(true)
+    local function frames(n) local any = false; for _ = 1, n do any = S.due(false) or any end; return any end
+    frames(60)   -- the first NPC read only remembers the cast
+    check(not frames(120), "Wilds search: an unchanged scene does not search")
+    npcs = "b"
+    check(frames(60), "Wilds search: an NPC coming or going searches")
+    check(hooks.evSceneLoadEnd ~= nil, "Wilds search: hooks the scene load")
+    kind = "playing"
+    check(S.periodic() and S.due(true) and not S.due(false), "Wilds search: cutscenes follow Core's 60-frame search")
+end
+
 -- eye angles: the plugin reads both eyes in one call and gives the same angles
 do
     local X = require("ShapeKeySystem_Core.Expression")
