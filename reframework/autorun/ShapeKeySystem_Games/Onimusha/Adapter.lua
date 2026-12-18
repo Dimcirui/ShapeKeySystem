@@ -252,24 +252,8 @@ end
 
 -- The face_joint signals stand in for bsControl only while the bsControl channels of their region
 -- (signals.json fallback_group: eyes, brows, the whole mouth) hold still, e.g. the protagonist's
--- speech moves the bones alone: they are calibrated on their own travel and would outgrow the
--- bsControl expression. Any channel of the region past ACTIVE marks it animated; its fallback weight
--- drops to 0 at once and fades back in over FADE_SEC after IDLE_SEC of stillness.
-local ACTIVE, IDLE_SEC, FADE_SEC = 0.02, 0.5, 0.25
-local MIX = Profile.FALLBACK_MIX
-
--- a region's fallback weight after this frame's reading; gate = that region's state (per bound
--- face), moving = one of its bsControl channels moved, now = os.clock()
-function A.fallback_mix(gate, moving, now)
-    local dt = math.min(now - (gate.clock or now), 0.1)
-    gate.clock = now
-    if moving or not gate.still_since then gate.still_since = now end
-    local mix = gate.mix or 0
-    if now - gate.still_since < IDLE_SEC then mix = 0
-    elseif mix < 1 then mix = math.min(1, mix + dt / FADE_SEC) end
-    gate.mix = mix
-    return mix
-end
+-- speech moves the bones alone (BoneReads.gate).
+A.fallback_mix = BoneReads.fallback_mix
 
 function A.read(handle, P, inv_full)
     for i = 1, #handle, 3 do
@@ -280,18 +264,7 @@ function A.read(handle, P, inv_full)
     BoneReads.read(handle.signals, P)
     -- a face without bsControl reads its bone signals as they are
     if #handle == 0 then return end
-    local now = os.clock()
-    handle.gates = handle.gates or {}
-    for group, keys in pairs(Profile.signals.groups) do
-        local moving = false
-        for _, k in ipairs(keys) do
-            local v = P[k]
-            if v and (v > ACTIVE or v < -ACTIVE) then moving = true; break end
-        end
-        local gate = handle.gates[group] or {}
-        handle.gates[group] = gate
-        P[MIX .. group] = A.fallback_mix(gate, moving, now)
-    end
+    BoneReads.gate(handle, P, Profile.signals.groups, Profile.FALLBACK_MIX)
 end
 
 function A.gate()

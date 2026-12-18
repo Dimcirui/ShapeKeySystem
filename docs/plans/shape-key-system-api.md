@@ -115,7 +115,7 @@ SKS.set_ui_open(b)   -- 告诉后端面板是否打开（影响第 1 节第 5 �
 
 `Signal`：`{ slot = 3, name = "smile.L", label = "fcParam_033", no_signal = false, guessed = false, note = "颧大肌" }`。
 `label` 是适配器给出的原始通道名；`no_signal` 为 true 时本游戏没有这个信号，实时值恒为 0。实时值在 `live.signal[slot]`，
-已按信号自己的 `lo` / `hi` 归一化。字典项可以带 `fallback`（一个或一组原始通道，不经 `lo` / `hi`），信号取主通道和这些通道里最大的值（兜底通道先乘所在 `fallback_group` 的兜底权重 `P["fallback_mix.<组>"]`，由适配器写入，0–1，没写时为 1；带兜底的信号同时绑定本组所有主通道），`label` 用 ` / ` 连起各通道名；只有 `fallback` 的项也算有信号。鬼武者的 25 个 bsControl 信号各带一个同类动作的面部骨骼信号（`builtin/onimusha_wots/face.json`），bsControl 不动时（比如说话时的自动嘴型只动骨骼）由骨骼接管：按区域分组（眼、眉、整个嘴部，嘴部包括没有兜底的嘴部通道），组内任一 bsControl 通道超过 0.02 时该组兜底权重立即归 0，组内通道全部静止 0.5 秒后在 0.25 秒内升回 1；没有 bsControl 的头部恒为 1。骨骼信号按自己的行程标定，幅度比 bsControl 大，所以有 bsControl 表情时不能参与比较。`p` 节点的显示名用 `SKS.raw_label(v)` 取得。
+已按信号自己的 `lo` / `hi` 归一化。字典项可以带 `fallback`（一个或一组原始通道，不经 `lo` / `hi`），信号取主通道和这些通道里最大的值（兜底通道先乘所在 `fallback_group` 的兜底权重 `P["fallback_mix.<组>"]`，由适配器写入，0–1，没写时为 1；带兜底的信号同时绑定本组所有主通道），`label` 用 ` / ` 连起各通道名；只有 `fallback` 的项也算有信号。鬼武者的 25 个 bsControl 信号各带一个同类动作的面部骨骼信号（`builtin/onimusha_wots/face.json`），bsControl 不动时（比如说话时的自动嘴型只动骨骼）由骨骼接管：按区域分组（眼、眉、整个嘴部，嘴部包括没有兜底的嘴部通道），组内任一 bsControl 通道超过 0.02 时该组兜底权重立即归 0，组内通道全部静止 0.5 秒后在 0.25 秒内升回 1；没有 bsControl 的头部恒为 1。荒野的 25 个 fcParam 信号同样各带一个骨骼信号（`builtin/mhwilds/face.json`，动作表情和吼叫时 fcParam 可能全为 0，只有面部骨骼在动），规则相同，但区域分得更细：左眼、右眼、左眉、右眉、左嘴角、右嘴角、下巴、下唇，眼部区域还包括向下、向上看的通道（视线会带动眼睑），下巴区域还包括咬牙和下巴下移通道。原版常用骨骼张嘴、fcParam 只微调嘴角，整个嘴部同组时嘴角一动张嘴的骨骼读数就被关掉。骨骼信号按自己的行程标定，幅度比 bsControl 大，所以有 bsControl 表情时不能参与比较。`p` 节点的显示名用 `SKS.raw_label(v)` 取得。
 
 ### 3.6 `state.sculpt`
 | 字段 | 类型 | 说明 |

@@ -14,11 +14,10 @@ local Probe = require("ShapeKeySystem_Games.Wilds.Probe")
 local Playback = require("ShapeKeySystem_Games.Wilds.Playback")
 local FaceMirror = require("ShapeKeySystem_Games.FaceMirror")
 local Recorder = require("ShapeKeySystem_Games.Wilds.Recorder")
-local B = require("ShapeKeySystem_Core.BoneSignals")
 local BoneReads = require("ShapeKeySystem_Core.BoneReads")
-local FaceHold = require("ShapeKeySystem_Core.FaceHold")
 local L = require("ShapeKeySystem_Core.I18n")
 local Perf = require("ShapeKeySystem_Core.Perf")
+local Profile = require("ShapeKeySystem_Core.Profile")
 local MotionScan = require("ShapeKeySystem_Core.MotionScan")
 
 local A = {
@@ -444,114 +443,26 @@ A.raw = {
     end,
 }
 
-local M_LPOS, M_LROT
+local M_LPOS
 
 -- Bone fallback: gestures and shouts can leave every fcParam at 0 while the face joints still move.
--- builtin/mhwilds/face.json projects a few face joints onto ARKit keys, and each rule's `raw` names
--- the fcParam channel it backs up. read keeps the larger of the two in P, so profiles, the
--- procedural layer and the signal display all see one merged channel. Without A.init (toys) or with
--- an invalid file there is no fallback.
-local bones
-
+-- builtin/mhwilds/face.json calibrates the bone signals; signals.json names them as fallbacks of
+-- fcParam signals, by region (one eye, one brow, one mouth corner, the jaw, the lower lip).
+-- BoneReads.gate lets a region's bones count only while its fcParam channels hold still, so a jaw
+-- the bones open is kept while fcParam only lifts a mouth corner. Without A.init (toys) or with an
+-- invalid file there are no bone signals.
 local function load_bones()
     local ok, data = pcall(json.load_file, "ShapeKeySystem/builtin/mhwilds/face.json")
     if not ok or type(data) ~= "table" then return nil, "荒野面部骨骼标定文件无法读取" end
-    local sigs, sig_why = BoneReads.load(data.signals, L.tr("荒野"))
+    local sigs, why = BoneReads.load(data.signals, L.tr("荒野"))
     bone_sigs = sigs
-    if not sigs then return nil, sig_why end
-    local valid, why = B.validate(data, { label = L.tr("荒野") })
-    if not valid then return nil, why end
-    local names = {}
-    for id, spec in pairs(data.joints) do names[#names + 1] = spec.bone or id end
-    FaceHold.watch(names)
-    local raw_of = {}
-    for _, rule in ipairs(data.rules) do
-        local n = A.raw.parse(rule.raw)
-        if not n or (raw_of[rule.key] and raw_of[rule.key] ~= n) then return nil, "荒野骨骼标定的 raw 通道无效" end
-        raw_of[rule.key] = n
-    end
-    return { calibration = data, raw_of = raw_of }
-end
-
--- Only rules whose fcParam channel is bound and whose joint exists on this face; nil when none.
-local function bind_bones(face, keys)
-    if not bones then return nil end
-    local wanted, joints, rules, raw_of = {}, {}, {}, {}
-    for _, n in ipairs(keys) do wanted[n] = true end
-    for _, rule in ipairs(bones.calibration.rules) do
-        local n = bones.raw_of[rule.key]
-        if wanted[n] then
-            local spec = bones.calibration.joints[rule.joint]
-            if joints[rule.joint] == nil then joints[rule.joint] = jbn(face, spec.bone or rule.joint) or false end
-            if joints[rule.joint] then rules[#rules + 1] = rule; raw_of[rule.key] = n end
-        end
-    end
-    if #rules == 0 then return nil end
-    local specs = bones.calibration.joints
-    local addr = face:get_address()
-    -- 有原生插件时 prefetch 一次读完这些骨骼（pos 读局部位置，rot 读局部旋转），sample 取其结果
-    local handle
-    local order, addrs, modes = {}, {}, {}
-    local okn = pcall(function()
-        for name, j in pairs(joints) do
-            if j then
-                order[#order + 1] = name
-                addrs[#addrs + 1] = j:get_address()
-                modes[#modes + 1] = specs[name].kind == "pos" and 1 or 2
-            end
-        end
-    end)
-    local index = {}
-    for i, name in ipairs(order) do index[name] = i end
-    local V3, V4 = {}, {}
-    for name in pairs(index) do V3[name], V4[name] = { x = 0, y = 0, z = 0 }, { x = 0, y = 0, z = 0, w = 1 } end
-    handle = {
-        calibration = { joints = specs, rules = rules },
-        raw_of = raw_of,
-        prefetch = function()
-            handle.flat = nil
-            local native = rawget(_G, "sks_native")
-            if not okn or #addrs == 0 or type(native) ~= "table" or type(native.joint_read) ~= "function"
-                or FaceHold.active() then return end
-            local ok, flat = pcall(native.joint_read, addrs, modes, handle.buf)
-            if ok and type(flat) == "table" then handle.buf, handle.flat = flat, flat end
-        end,
-        -- one engine call per joint: position for pos joints, rotation for rot joints. While
-        -- FaceHold holds the face the joints read neutral; its copy of the animated pose is used.
-        sample = function(name)
-            local spec = specs[name]
-            local f, i = handle.flat, index[name]
-            if f and i then
-                local b = (i - 1) * 14
-                if spec.kind == "pos" then
-                    local x, y, z = f[b + 1], f[b + 2], f[b + 3]
-                    if not (x and y and z) then return nil end
-                    local v = V3[name]; v.x, v.y, v.z = x, y, z
-                    return v
-                end
-                local x, y, z, w = f[b + 4], f[b + 5], f[b + 6], f[b + 7]
-                if not (x and y and z and w) then return nil end
-                local q = V4[name]; q.x, q.y, q.z, q.w = x, y, z, w
-                return nil, q
-            end
-            local hp, hr = FaceHold.pose(addr, spec.bone or name)
-            if hp then
-                if spec.kind == "pos" then return hp end
-                return nil, hr
-            end
-            local j = joints[name]
-            if spec.kind == "pos" then return M_LPOS:call(j) end
-            return nil, M_LROT:call(j)
-        end,
-    }
-    return handle
+    return sigs, why
 end
 
 -- Returns { n1, joint1, n2, joint2, ... } and the number of joints found; missing joints are skipped.
--- `bones` and `signals` ride on the same handle (hash fields, so #handle still counts fcParam pairs).
+-- `signals` rides on the same handle (a hash field, so #handle still counts fcParam pairs).
 function A.bind(face, keys)
     M_LPOS = M_LPOS or sdk.find_type_definition("via.Joint"):get_method("get_LocalPosition")
-    M_LROT = M_LROT or sdk.find_type_definition("via.Joint"):get_method("get_LocalRotation")
     local out, missing = {}, {}
     for _, n in ipairs(keys) do
         local j = n <= 200 and jbn(face, string.format("fcParam_%03d", n))
@@ -566,7 +477,6 @@ function A.bind(face, keys)
         addresses[#addresses + 1] = address
     end
     out.addresses = addresses
-    out.bones = bind_bones(face, keys)
     out.signals = BoneReads.bind(face, keys, bone_sigs, jbn)
     for _, signal in ipairs(out.signals and out.signals.list or {}) do missing[signal.key] = nil end
     out.missing = next(missing) and missing or nil
@@ -590,18 +500,9 @@ function A.read(handle, P, inv_full)
             P[handle[k]] = p and p.z * inv_full or 0
         end
     end
-    if handle.signals then BoneReads.read(handle.signals, P) end
-    local b = handle.bones
-    if not b then return end
-    -- bone values are already 0..1, the same scale as P (fcParam z normalised by full)
-    if b.prefetch then b.prefetch() end
-    -- 结果只在本函数里用，缓冲区随骨骼句柄复用
-    b.buffers = b.buffers or { {}, {}, {} }
-    local values = B.evaluate(b.calibration, b.sample, nil, nil, b.buffers)
-    for key, v in pairs(values) do
-        local n = b.raw_of[key]
-        if v > (P[n] or 0) then P[n] = v end
-    end
+    if not handle.signals then return end
+    BoneReads.read(handle.signals, P)
+    BoneReads.gate(handle.signals, P, Profile.signals.groups, Profile.FALLBACK_MIX)
 end
 
 A.model_names = "armor_names.json"   -- in builtin/mhwilds/
@@ -704,8 +605,9 @@ function A.init(events)
     local field_manager = sdk.find_type_definition("app.MasterFieldManager")
     M_CURRENT_STAGE = field_manager and field_manager:get_method("get_CurrentStage")
 
-    -- a missing or invalid calibration only disables the bone fallback
-    bones, A.bones_error = load_bones()
+    -- a missing or invalid calibration only disables the bone signals
+    local _
+    _, A.bones_error = load_bones()
 
     hook_cutscene(T_DEMO, events)
     -- any hunter rebuilt its equipment: the meshes may be new even when the part names are not

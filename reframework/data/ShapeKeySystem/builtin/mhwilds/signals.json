@@ -5,31 +5,43 @@
     {
       "name": "blink.L",
       "raw": 1,
+      "fallback_group": "eye.L",
+      "fallback": "bone.eyeClose.L",
       "note": "L_EyeClose；角色左侧：闭眼、眨眼"
     },
     {
       "name": "blink.R",
       "raw": 2,
+      "fallback_group": "eye.R",
+      "fallback": "bone.eyeClose.R",
       "note": "R_EyeClose；角色右侧：闭眼、眨眼"
     },
     {
       "name": "eyeWide.L",
       "raw": 3,
+      "fallback_group": "eye.L",
+      "fallback": "bone.eyeWiden.L",
       "note": "角色左侧：睁大眼睛"
     },
     {
       "name": "eyeWide.R",
       "raw": 4,
+      "fallback_group": "eye.R",
+      "fallback": "bone.eyeWiden.R",
       "note": "角色右侧：睁大眼睛"
     },
     {
       "name": "eyeSquint.L",
       "raw": 5,
+      "fallback_group": "eye.L",
+      "fallback": "bone.lowerLidRaise.L",
       "note": "L_EyeBring；角色左侧：眯眼、收窄眼裂"
     },
     {
       "name": "eyeSquint.R",
       "raw": 6,
+      "fallback_group": "eye.R",
+      "fallback": "bone.lowerLidRaise.R",
       "note": "R_EyeBring；角色右侧：眯眼、收窄眼裂"
     },
     {
@@ -55,61 +67,81 @@
     {
       "name": "native.L_Eye_UnderLook",
       "raw": 11,
+      "fallback_group": "eye.L",
       "note": "L_Eye_UnderLook；左眼向下看，伴随半合眼"
     },
     {
       "name": "native.R_Eye_UnderLook",
       "raw": 12,
+      "fallback_group": "eye.R",
       "note": "R_Eye_UnderLook；右眼向下看，伴随半合眼"
     },
     {
       "name": "fcParam_013",
       "raw": 13,
+      "fallback_group": "eye.L",
       "note": "左眼睁大并向上看"
     },
     {
       "name": "fcParam_014",
       "raw": 14,
+      "fallback_group": "eye.R",
       "note": "右眼睁大并向上看"
     },
     {
       "name": "browBring.L",
       "raw": 15,
+      "fallback_group": "brow.L",
+      "fallback": "bone.browInnerDown.L",
       "note": "L_EyeBrow_Bring；角色左侧：眉头向中间聚拢、皱眉"
     },
     {
       "name": "browBring.R",
       "raw": 16,
+      "fallback_group": "brow.R",
+      "fallback": "bone.browInnerDown.R",
       "note": "R_EyeBrow_Bring；角色右侧：眉头向中间聚拢、皱眉"
     },
     {
       "name": "browDown.L",
       "raw": 17,
+      "fallback_group": "brow.L",
+      "fallback": "bone.browLower.L",
       "note": "L_EyeBrow_Down；角色左侧：压眉"
     },
     {
       "name": "browDown.R",
       "raw": 18,
+      "fallback_group": "brow.R",
+      "fallback": "bone.browLower.R",
       "note": "R_EyeBrow_Down；角色右侧：压眉"
     },
     {
       "name": "browInnerUp.L",
       "raw": 19,
+      "fallback_group": "brow.L",
+      "fallback": "bone.browRaise.L",
       "note": "L_EyeBrow_CenterUp；角色左侧：眉心上提"
     },
     {
       "name": "browInnerUp.R",
       "raw": 20,
+      "fallback_group": "brow.R",
+      "fallback": "bone.browRaise.R",
       "note": "R_EyeBrow_CenterUp；角色右侧：眉心上提"
     },
     {
       "name": "browOuterUp.L",
       "raw": 21,
+      "fallback_group": "brow.L",
+      "fallback": "bone.browRaise.L",
       "note": "L_EyeBrow_OuterUp；角色左侧：眉尾上提"
     },
     {
       "name": "browOuterUp.R",
       "raw": 22,
+      "fallback_group": "brow.R",
+      "fallback": "bone.browRaise.R",
       "note": "R_EyeBrow_OuterUp；角色右侧：眉尾上提"
     },
     {
@@ -155,61 +187,81 @@
     {
       "name": "smileMinor.L",
       "raw": 31,
+      "fallback_group": "mouthCorner.L",
       "note": "L_Zm；角色左侧：颧小肌动作；辅助提唇与笑容"
     },
     {
       "name": "smileMinor.R",
       "raw": 32,
+      "fallback_group": "mouthCorner.R",
       "note": "R_Zm；角色右侧：颧小肌动作；辅助提唇与笑容"
     },
     {
       "name": "smile.L",
       "raw": 33,
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthCornerUp.L",
       "note": "L_Z；角色左侧：颧大肌动作；嘴角上扬"
     },
     {
       "name": "smile.R",
       "raw": 34,
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthCornerUp.R",
       "note": "R_Z；角色右侧：颧大肌动作；嘴角上扬"
     },
     {
       "name": "dimple.L",
       "raw": 35,
+      "fallback_group": "mouthCorner.L",
       "note": "L_B；角色左侧：颊肌动作；颊部与嘴角附近收紧"
     },
     {
       "name": "dimple.R",
       "raw": 36,
+      "fallback_group": "mouthCorner.R",
       "note": "R_B；角色右侧：颊肌动作；颊部与嘴角附近收紧"
     },
     {
       "name": "stretch.L",
       "raw": 37,
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthCornerOut.L",
       "note": "L_Platysma；角色左侧：颈阔肌动作；口角与下脸拉紧"
     },
     {
       "name": "stretch.R",
       "raw": 38,
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthCornerOut.R",
       "note": "R_Platysma；角色右侧：颈阔肌动作；口角与下脸拉紧"
     },
     {
       "name": "frown.L",
       "raw": 39,
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthCornerDown.L",
       "note": "L_DAO；角色左侧：降口角肌动作；嘴角下压"
     },
     {
       "name": "frown.R",
       "raw": 40,
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthCornerDown.R",
       "note": "R_DAO；角色右侧：降口角肌动作；嘴角下压"
     },
     {
       "name": "lowerLipDown.L",
       "raw": 41,
+      "fallback_group": "lowerLip",
+      "fallback": "bone.lowerLipDrop",
       "note": "L_DLI；角色左侧：降下唇肌动作"
     },
     {
       "name": "lowerLipDown.R",
       "raw": 42,
+      "fallback_group": "lowerLip",
+      "fallback": "bone.lowerLipDrop",
       "note": "R_DLI；角色右侧：降下唇肌动作"
     },
     {
@@ -260,6 +312,8 @@
     {
       "name": "jawOpen",
       "raw": 52,
+      "fallback_group": "jaw",
+      "fallback": "bone.jawDrop",
       "note": "JawOpen；张嘴"
     },
     {
@@ -275,6 +329,7 @@
     {
       "name": "fcParam_055",
       "raw": 55,
+      "fallback_group": "jaw",
       "note": "嘴巴微张开，咬牙状"
     },
     {
@@ -380,11 +435,13 @@
     {
       "name": "fcParam_076",
       "raw": 76,
+      "fallback_group": "jaw",
       "note": "下巴向下移动"
     },
     {
       "name": "fcParam_077",
       "raw": 77,
+      "fallback_group": "jaw",
       "note": "下巴小幅向下移动"
     },
     {
@@ -545,11 +602,15 @@
     {
       "name": "cheekSquint.L",
       "raw": 109,
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.cheekRaise.L",
       "note": "L_ZEC；角色左侧：颧大肌（笑容）与闭眼组合修正"
     },
     {
       "name": "cheekSquint.R",
       "raw": 110,
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.cheekRaise.R",
       "note": "R_ZEC；角色右侧：颧大肌（笑容）与闭眼组合修正"
     },
     {
