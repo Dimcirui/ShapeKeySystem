@@ -43,6 +43,9 @@ local NODE_MODS = { "k", "curve", "full_deg", "axis", "sign" }
 local OPS = { sum = true, mul = true, max = true, min = true, sub = true }
 
 P.signals = { list = {}, by_name = {}, full = 0.01 }
+-- the shape-key mapping is switched off in a game with bone signals (set by Core): the adapter
+-- reads no game raw, only bones
+P.game_raws_off = false
 P.adapter = {}   -- set by SKS.init
 P.registry = {}   -- id -> { id, name, source, path, data }
 P.list = {}       -- sorted list of registry entries (for the UI)

@@ -18,7 +18,8 @@
 local FaceHold = require("ShapeKeySystem_Core.FaceHold")
 local L = require("ShapeKeySystem_Core.I18n")
 
-local R = { BASE = 1000 }
+-- off: the bone expression mapping is switched off (set by Core); reads write 0 and touch no joint
+local R = { BASE = 1000, off = false }
 
 local AXES = { x = 1, y = 2, z = 3 }
 local atan2, deg = math.atan, math.deg
@@ -221,6 +222,10 @@ end
 
 -- Writes each bound signal's 0..1 value into P[key]; a joint that cannot be read leaves its key.
 function R.read(h, P)
+    if R.off then
+        for _, b in ipairs(h.list) do P[b.key] = 0 end
+        return
+    end
     local held = FaceHold.active()
     if h.addrs and not held then
         local native = rawget(_G, "sks_native")
@@ -290,6 +295,7 @@ end
 -- Writes P[prefix .. group], each region's fallback weight; groups = group -> main raw keys
 -- (Profile.signals.groups), prefix = Profile.FALLBACK_MIX. The regions' state rides on h.
 function R.gate(h, P, groups, prefix, now)
+    if R.off then return end
     now = now or os.clock()
     h.gates = h.gates or {}
     for group, keys in pairs(groups) do

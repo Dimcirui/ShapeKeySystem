@@ -485,9 +485,8 @@ function A.bind(face, keys)
     return out, #out // 2 + (out.signals and #out.signals.list or 0)
 end
 
-function A.read(handle, P, inv_full)
-    -- Core 会复用采样表。缺失的骨骼不能沿用上一个角色的权重。
-    if handle.missing then for key in pairs(handle.missing) do P[key] = nil end end
+-- fcParam z of every bound fcParam joint, one plugin call when the plugin is there
+local function read_fcparams(handle, P, inv_full)
     local native = rawget(_G, "sks_native")
     local flat = handle.addresses and #handle.addresses > 0 and type(native) == "table"
         and type(native.joint_positions) == "function" and select(2, pcall(native.joint_positions, handle.addresses))
@@ -501,6 +500,17 @@ function A.read(handle, P, inv_full)
             local p = M_LPOS:call(handle[k + 1])
             P[handle[k]] = p and p.z * inv_full or 0
         end
+    end
+end
+
+function A.read(handle, P, inv_full)
+    -- Core 会复用采样表。缺失的骨骼不能沿用上一个角色的权重。
+    if handle.missing then for key in pairs(handle.missing) do P[key] = nil end end
+    if Profile.game_raws_off then
+        -- 形态键映射关闭：不读 fcParam 关节，只读骨骼
+        for k = 1, #handle, 2 do P[handle[k]] = 0 end
+    else
+        read_fcparams(handle, P, inv_full)
     end
     if not handle.signals then return end
     BoneReads.read(handle.signals, P)
