@@ -266,4 +266,42 @@ function R.read(h, P)
     end
 end
 
+-- Bone signals stand in for a dictionary signal only while the main raws of its region
+-- (signals.json fallback_group) hold still: the bones are calibrated on their own travel and
+-- would outgrow the expression the main raws animate. Any main raw past ACTIVE marks the region
+-- animated; its fallback weight drops to 0 at once and fades back in over FADE_SEC after IDLE_SEC
+-- of stillness. Regions are small (one eye, one mouth corner, the jaw), so a jaw the bones open
+-- stays open while the main raws only lift a mouth corner.
+local ACTIVE, IDLE_SEC, FADE_SEC = 0.02, 0.5, 0.25
+
+-- a region's fallback weight after this frame's reading; gate = that region's state (per bound
+-- face), moving = one of its main raws moved, now = os.clock()
+function R.fallback_mix(gate, moving, now)
+    local dt = math.min(now - (gate.clock or now), 0.1)
+    gate.clock = now
+    if moving or not gate.still_since then gate.still_since = now end
+    local mix = gate.mix or 0
+    if now - gate.still_since < IDLE_SEC then mix = 0
+    elseif mix < 1 then mix = math.min(1, mix + dt / FADE_SEC) end
+    gate.mix = mix
+    return mix
+end
+
+-- Writes P[prefix .. group], each region's fallback weight; groups = group -> main raw keys
+-- (Profile.signals.groups), prefix = Profile.FALLBACK_MIX. The regions' state rides on h.
+function R.gate(h, P, groups, prefix, now)
+    now = now or os.clock()
+    h.gates = h.gates or {}
+    for group, keys in pairs(groups) do
+        local moving = false
+        for _, k in ipairs(keys) do
+            local v = P[k]
+            if v and (v > ACTIVE or v < -ACTIVE) then moving = true; break end
+        end
+        local gate = h.gates[group] or {}
+        h.gates[group] = gate
+        P[prefix .. group] = R.fallback_mix(gate, moving, now)
+    end
+end
+
 return R

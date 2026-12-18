@@ -281,6 +281,21 @@ for _, A in ipairs(Games.list) do
     end
     check((#sig.list > 0 or (sig.none and A.raw == nil)) and #bad == 0,
         A.id .. ": every builtin profile compiles " .. table.concat(bad, "; "))
+    if A.id == "mhwilds" then
+        -- fcParam signals fall back to the face bones gestures and shouts move, by small regions
+        local n, lost = 0, {}
+        for _, s in ipairs(sig.list) do
+            if s.fallback then
+                n = n + 1
+                if s.key == nil or s.key > 200 or #s.fallback ~= 1 or s.fallback[1] < 1000 then lost[#lost + 1] = s.name end
+            end
+        end
+        local g = sig.groups
+        check(n == 25 and #lost == 0 and #g.jaw == 4 and #g["eye.L"] == 5 and #g["mouthCorner.R"] == 6
+            and not g.mouth and sig.by_name["blink.R"].mix_key == Profile.FALLBACK_MIX .. "eye.R",
+            "mhwilds: 25 fcParam signals fall back to one bone signal each, by eye, brow, mouth corner, jaw and lower lip ("
+            .. n .. ") " .. table.concat(lost, ", "))
+    end
     if A.id == "onimusha_wots" then
         -- bsControl signals fall back to the face bones the auto lip and talk motions move
         local n, lost = 0, {}
@@ -331,91 +346,65 @@ local function fake_joint_read(by_addr, counter)
     end
 end
 
--- Wilds bone fallback: face joints back up fcParam channels with the larger of the two values
+-- Wilds bone fallback by region: a region's bone signals count only while its fcParam channels hold
+-- still, so a jaw the bones open stays open while fcParam only lifts a mouth corner
 do
-    local cal = json.load_file("ShapeKeySystem/builtin/mhwilds/face.json")
-    local fc, offset = {}, {}   -- fc[n] = fcParam z; offset[joint id] = degrees or millimetres along the axis
-    local function qmul(a, b)
-        return { x = a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y, y = a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x,
-                 z = a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w, w = a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z }
+    local keep_adapter = Profile.adapter
+    Profile.adapter = Wilds
+    local sig = Profile.load_signals()
+    local ID = { w = 1, x = 0, y = 0, z = 0 }
+    local fc, chin, corner_up = {}, 0, 0   -- fcParam z by number; chin drop and corner rise in mm
+    local head = { get_Name = function() return "Head" end,
+                   get_Position = function() return { x = 0, y = 1.5, z = 0 } end,
+                   get_Rotation = function() return ID end }
+    local function pos_joint(name, base, at)
+        return { get_Name = function() return name end, get_Parent = function() return head end,
+                 get_BaseLocalPosition = function() return base end, get_BaseLocalRotation = function() return ID end,
+                 get_BaseLocalScale = function() return { x = 1, y = 1, z = 1 } end,
+                 get_Position = function() local d = at(); return { x = base.x, y = 1.5 + base.y + d / 1000, z = base.z } end }
     end
-    local joints = {}
+    local joints = { Head = head,
+        C_Chin_LOD00 = pos_joint("C_Chin_LOD00", { x = 0, y = -0.08, z = 0.09 }, function() return -chin end),
+        L_cornerLip_LOD02 = pos_joint("L_cornerLip_LOD02", { x = 0.02, y = -0.05, z = 0.08 }, function() return corner_up end) }
     for n = 0, 200 do
         joints[string.format("fcParam_%03d", n)] = { get_LocalPosition = function() return { x = 0, y = 0, z = fc[n] or 0 } end }
     end
-    local function add_bones()
-        for id, spec in pairs(cal.joints) do
-            local nt, ax = spec.neutral, spec.axis
-            joints[spec.bone] = {
-                get_LocalPosition = function()
-                    local d = (offset[id] or 0) / 1000
-                    return { x = nt[1] + ax[1] * d, y = nt[2] + ax[2] * d, z = nt[3] + ax[3] * d }
-                end,
-                get_LocalRotation = function()
-                    local h = math.rad(offset[id] or 0) / 2
-                    local s = math.sin(h)
-                    return qmul({ x = nt[4], y = nt[5], z = nt[6], w = nt[7] },
-                        { x = ax[1] * s, y = ax[2] * s, z = ax[3] * s, w = math.cos(h) })
-                end,
-            }
-        end
-    end
     local face = { getJointByName = function(_, name) return joints[name] end, get_address = function() return 0xFACE end }
-    local function read(keys)
-        local h = Wilds.bind(face, keys)
-        local P = {}
-        Wilds.read(h, P, 100)
-        return P, h
+    local jaw, smile = sig.by_name.jawOpen, sig.by_name["smile.L"]
+    local keys, seen = {}, {}
+    for _, s in ipairs({ jaw, smile }) do
+        for _, k in ipairs(Profile.signal_keys(s)) do if not seen[k] then seen[k] = true; keys[#keys + 1] = k end end
+    end
+    local h = Wilds.bind(face, keys)
+    local clock, now = os.clock, 0
+    os.clock = function() return now end
+    local P = {}
+    -- reads for `secs` seconds at 20 Hz, then the jaw and the left smile signal
+    local function run(secs)
+        for _ = 1, math.floor(secs * 20 + 0.5) do now = now + 0.05; Wilds.read(h, P, 100) end
+        return Profile.signal_value(jaw, P), Profile.signal_value(smile, P)
     end
     local near = function(a, b) return math.abs(a - b) < 1e-3 end
-
-    local P, h = read({ 1, 2, 33, 34, 52 })
-    check(h.bones == nil and P[52] == 0, "wilds bones: a face without the calibrated joints reads fcParam only")
-    add_bones()
-    P, h = read({ 1, 2, 33, 34, 52 })
-    check(h.bones ~= nil and #h == 10 and P[1] == 0 and P[2] == 0 and P[33] == 0 and P[52] == 0,
-        "wilds bones: neutral joints add nothing and the handle still counts fcParam pairs")
-    offset["jaw.open"] = 12; offset["L_UpEyeLid.close"] = 37; offset["L_cornerLip.smile"] = 10
-    P = read({ 1, 2, 33, 34, 52 })
-    check(near(P[52], 0.75) and near(P[1], 1) and P[2] == 0 and near(P[33], 1) and P[34] == 0,
-        "wilds bones: jaw, eyelid and lip corner fill silent fcParam channels per side")
-    offset["jaw.open"] = 6.5; fc[52] = 0.008
-    P = read({ 52 })
-    check(near(P[52], 0.8), "wilds bones: a larger fcParam value wins over the bone value")
+    check(jaw.mix_key == Profile.FALLBACK_MIX .. "jaw" and smile.mix_key == Profile.FALLBACK_MIX .. "mouthCorner.L",
+        "wilds bone fallback: the jaw and each mouth corner are their own regions")
+    -- the bones open the jaw and lift the corner fully; fcParam lifts the corner a little
+    chin, corner_up, fc[33] = 30, 30, 0.003
+    local j, s = run(1)
+    check(near(j, 1) and near(s, 0.3), "wilds bone fallback: bones open the jaw while fcParam alone sets the smile")
+    fc[33] = 0
+    local j0, s0 = run(0.2)
+    j, s = run(1)
+    check(near(j0, 1) and near(s0, 0) and near(j, 1) and near(s, 1),
+        "wilds bone fallback: a corner fcParam lets go and the bone smile fades in after the region holds still")
     fc[52] = 0.002
-    P = read({ 52 })
-    check(near(P[52], 0.375), "wilds bones: a larger bone value wins over a small fcParam value")
-    offset["L_UpEyeLid.close"] = 10
-    P = read({ 1 })
-    check(P[1] == 0, "wilds bones: an eyelid lowered by a downward gaze is not a blink")
-    P, h = read({ 52 })
-    check(#h.bones.calibration.rules == 1 and P[1] == nil and P[33] == nil,
-        "wilds bones: only rules for bound fcParam channels are evaluated")
-    -- the plugin reads the calibrated joints in one call and gives the same values
-    local by_addr, next_addr = {}, 0x4000
-    for id, spec in pairs(cal.joints) do
-        local j, a = joints[spec.bone], next_addr
-        next_addr = next_addr + 0x10
-        j.get_address = function() return a end
-        by_addr[a] = j
-    end
-    local calls = { n = 0 }
-    local same, bound = true, nil
-    for _, o in ipairs({ { 12, 37, 10 }, { 6.5, 20, 3 }, { 0, 10, 0 } }) do
-        offset["jaw.open"], offset["L_UpEyeLid.close"], offset["L_cornerLip.smile"] = o[1], o[2], o[3]
-        fc[52] = 0.002
-        sks_native = nil
-        local plain = read({ 1, 2, 33, 34, 52 })
-        sks_native = { joint_read = fake_joint_read(by_addr, calls) }
-        local batched
-        batched, bound = read({ 1, 2, 33, 34, 52 })
-        for _, n in ipairs({ 1, 2, 33, 34, 52 }) do
-            same = same and math.abs((batched[n] or -1) - (plain[n] or -2)) < 1e-9
-        end
-    end
-    check(same and calls.n == 3 and bound.bones.flat ~= nil, "wilds bones: one plugin call per read, the same values as the per-joint read")
-    sks_native = nil
-    for _, j in pairs(by_addr) do j.get_address = nil end
+    j = run(0.05)
+    check(near(j, 0.2), "wilds bone fallback: a moving jaw fcParam mutes the jaw bones at once")
+    fc[52] = 0
+    j = run(0.3)
+    check(near(j, 0), "wilds bone fallback: the jaw bones stay muted while the region was just moving")
+    os.clock = clock
+    Profile.adapter = keep_adapter
+    Profile.load_signals()
 end
 
 -- Wilds bone signals: named dictionary signals read from face joints (BoneReads)
