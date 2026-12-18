@@ -66,14 +66,18 @@ check(math.abs(live.weight[s_jaw] - 0.25) < 1e-6, "shape-key strength still scal
 SKS.call("set_region_gain", { region = "mouth", value = 1 })
 SKS.call("set_setting", { key = "expression_shape_enabled", value = false })
 ticks(1)
-check(live.weight[s_jaw] == 0 and not st.expression.show_shape and st.expression.show_bone,
-    "shape-key mapping off: fcParam no longer drives the jaw, only the bone strength shows")
+check(live.weight[s_jaw] == 0 and not st.expression.show_shape and st.expression.show_bone
+    and require("ShapeKeySystem_Core.Profile").game_raws_off,
+    "shape-key mapping off: fcParam not read, no longer drives the jaw, only the bone strength shows")
 SKS.call("set_setting", { key = "expression_shape_enabled", value = true })
+check(not require("ShapeKeySystem_Core.Profile").game_raws_off, "shape-key mapping on: fcParam read again")
 SKS.call("set_setting", { key = "expression_bone_enabled", value = false })
 ticks(1)
-check(math.abs(live.weight[s_jaw] - 0.5) < 1e-6 and st.expression.show_shape and not st.expression.show_bone,
-    "bone mapping off: only the shape-key strength shows, fcParam unchanged")
+check(math.abs(live.weight[s_jaw] - 0.5) < 1e-6 and st.expression.show_shape and not st.expression.show_bone
+    and require("ShapeKeySystem_Core.BoneReads").off,
+    "bone mapping off: only the shape-key strength shows, fcParam unchanged, face bones not read")
 SKS.call("set_setting", { key = "expression_bone_enabled", value = true })
+check(not require("ShapeKeySystem_Core.BoneReads").off, "bone mapping on: face bones read again")
 SKS.call("set_bone_gain", { region = "mouth", value = 1 })
 SKS.call("set_gaze_gain", { value = 0 })
 ticks(1)

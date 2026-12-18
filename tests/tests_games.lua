@@ -49,6 +49,23 @@ do
     local fallback = {}
     Wilds.read(h, fallback, 2)
     check(math.abs((fallback[13] or 0) - 2) < 1e-9, "Wilds: a failed plugin call falls back to the per-joint read")
+    -- shape-key mapping off: no fcParam joint is read, the channels read 0
+    calls = 0
+    sks_native = { joint_positions = function() calls = calls + 1; return {} end }
+    local reads = 0
+    local saved = {}
+    for a, j in pairs(joints) do
+        saved[a] = j.get_LocalPosition
+        j.get_LocalPosition = function(...) reads = reads + 1; return saved[a](...) end
+    end
+    local Profile = require("ShapeKeySystem_Core.Profile")
+    Profile.game_raws_off = true
+    local off = {}
+    Wilds.read(h, off, 2)
+    Profile.game_raws_off = false
+    check(calls == 0 and reads == 0 and off[11] == 0 and off[13] == 0,
+        "Wilds: shape-key mapping off reads no fcParam joint and writes 0")
+    for a, j in pairs(joints) do j.get_LocalPosition = saved[a] end
     -- weights queue for the plugin without strict bounds; a failed call writes them one by one
     local W = require("ShapeKeySystem_Core.Writer")
     local m = ARMOR._mesh
@@ -480,6 +497,20 @@ do
     up, turn = 30, 90
     Wilds.read(h, P, 100)
     check(P[kc] == 1 and P[kl] == 1, "wilds bone signals: past full stays at 1")
+    -- bone expression mapping off: no joint is read, the signals read 0 and no region weight is written
+    local BoneReads = require("ShapeKeySystem_Core.BoneReads")
+    local reads = 0
+    local lpos, lrot = corner.get_Position, lid.get_LocalRotation
+    corner.get_Position = function(...) reads = reads + 1; return lpos(...) end
+    lid.get_LocalRotation = function(...) reads = reads + 1; return lrot(...) end
+    BoneReads.off = true
+    P[Profile.FALLBACK_MIX .. "eye.L"] = nil
+    Wilds.read(h, P, 100)
+    local off_ok = reads == 0 and P[kc] == 0 and P[kl] == 0 and P[Profile.FALLBACK_MIX .. "eye.L"] == nil
+    BoneReads.off = false
+    Wilds.read(h, P, 100)
+    check(off_ok and reads > 0 and P[kc] == 1, "wilds bone signals: mapping off reads no joint and writes 0; back on reads again")
+    corner.get_Position, lid.get_LocalRotation = lpos, lrot
     -- the plugin reads every signal joint in one call and gives the same values
     head.get_address = function() return 0x710 end
     corner.get_address = function() return 0x720 end

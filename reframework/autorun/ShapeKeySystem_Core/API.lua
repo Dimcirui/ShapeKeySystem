@@ -31,6 +31,7 @@ local Export  = require("ShapeKeySystem_Core.Export")
 local Actors  = require("ShapeKeySystem_Core.Actors")
 local ActorView = require("ShapeKeySystem_Core.ActorView")
 local FaceHold = require("ShapeKeySystem_Core.FaceHold")
+local BoneReads = require("ShapeKeySystem_Core.BoneReads")
 
 local Version = require("ShapeKeySystem_Core.Version")
 local SKS = { version = Version.number }
@@ -434,11 +435,15 @@ local function source_switches()
              bone = cfg.expression_bone_enabled ~= false }
 end
 
--- effective gain per slot, and the per-group source scales
+-- effective gain per slot, and the per-group source scales; a mapping switched off is not read at
+-- all: no face bone, or no game raw (a game without bone signals in the dictionary has neither switch)
 local function recompute_gains()
+    local sw = source_switches()
+    BoneReads.off = sw.bones and not sw.bone
+    Profile.game_raws_off = sw.bones and not sw.shape
     local prog = C.prog
     if not prog then return end
-    X.channel_gains(prog, cfg.expression, cfg.eyes.sets, source_switches(), C.gains, C.scales)
+    X.channel_gains(prog, cfg.expression, cfg.eyes.sets, sw, C.gains, C.scales)
 end
 
 -- ---------------------------------------------------------------- state builders
