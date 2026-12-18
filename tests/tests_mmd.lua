@@ -98,13 +98,35 @@ local VRC_EXPECT = { airi = "airi", chocolat = "chocolat", plum = "chocolat", li
     kaguya = "kaguya", karin = "karin", kipfel = "kipfel", mafuyu = "mafuyu", maya = "maya",
     moko = "moko", nitco = "nitco", sairou = "sairou", milltina = "milltina", shinano = "shinano",
     shinano_arkit = "arkit", manuka = "manuka", kumaly = "manuka", rindo = "manuka", selestia = "manuka", repi = "repi" }
+-- builtin endfield: its own mouth shapes plus the ARKit channels it does not override
+local ef = Profile.resolve("endfield")
+local efn = {}
+for _, c in ipairs(ef and ef.channels or {}) do efn[c.name] = true end
+check(efn.ef_E and efn.ef_U and efn.mouthSmileLeft and efn.eyeLookInLeft, "endfield: own mouth shapes + inherited ARKit gaze")
+
+-- a profile built on another (endfield extends arkit) ties with it on the base's own keys; as in
+-- API, the tie goes to the base, and the descendant does not count as the runner-up
+local function extends_from(id, ancestor)
+    local e, seen = Profile.registry[id], {}
+    while e and type(e.extends) == "string" and not seen[e.extends] do
+        if e.extends == ancestor then return true end
+        seen[e.extends] = true
+        e = Profile.registry[e.extends]
+    end
+    return false
+end
 for face, want in pairs(VRC_EXPECT) do
-    local best, best_n, second = nil, -1, -1
+    local counts, best, best_n = {}, nil, -1
     for _, e in ipairs(Profile.list) do
         if e.source == "builtin" then   -- earlier groups save user copies of builtin profiles
             local n = Profile.match_count(e.id, VRC_FACES[face], Names)
-            if n > best_n then best, best_n, second = e.id, n, best_n elseif n > second then second = n end
+            counts[e.id] = n
+            if n > best_n or n == best_n and extends_from(best, e.id) then best, best_n = e.id, n end
         end
+    end
+    local second = -1
+    for id, n in pairs(counts) do
+        if id ~= best and not extends_from(id, best) and n > second then second = n end
     end
     check(best == want and best_n > second, string.format("vrc face %s -> %s (%d, next %d)", face, tostring(best), best_n, second))
 end
