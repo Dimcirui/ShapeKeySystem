@@ -179,6 +179,12 @@ end
 
 function A.actor_of(face) return npc_actor(face) or "hunter" end
 
+-- 场景里不重要的 NPC（据点和集会所的 NPC 猎人、路人）：根节点名 NPC 开头且不是剧情 NPC
+function A.minor_root(root)
+    local name = go_name(root)
+    return name:find("NPC", 1, true) == 1 and not NPC_BY_ROOT[name]
+end
+
 -- ShapeKeySystem_Native.dll 一次调用列出带 fcParam_001 的 Motion 变换；没有 DLL 时为 nil
 function A.scene_face_candidates()
     local native = rawget(_G, "sks_native")

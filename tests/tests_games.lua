@@ -599,6 +599,15 @@ do
     _G.sks_native = saved
 end
 
+-- Wilds scene NPCs (hub hunters, townsfolk) count as minor; story NPCs and hunters do not
+do
+    local function root(name) return { call = function(_, m)
+        if m == "get_GameObject" then return { call = function() return name end } end
+    end } end
+    check(Wilds.minor_root(root("NPC112_00_014")) and not Wilds.minor_root(root("NPC102_00_001"))
+        and not Wilds.minor_root(root("Pl000_00")), "Wilds minor NPCs: hub NPCs only, not story NPCs or hunters")
+end
+
 -- Wilds part signature with ShapeKeySystem_Native.dll: one child_key call replaces the child walk
 do
     local calls, key, reads = 0, "0x1,0x2,", 0

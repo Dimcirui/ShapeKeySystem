@@ -164,8 +164,10 @@ local function sks_settings_card(ctx, x, y, w)
     local c2, v2 = W.toggle("过场动画中驱动", bx, c.y, se.cutscene_drive == true)
     if c2 then setting(ctx, "cutscene_drive", v2) end
     c.y = c.y + 34
-    local c4, v4 = W.toggle("画面外的其他角色暂停表情", c.x, c.y, se.npc_offscreen_pause ~= false)
+    local c4, v4, w4 = W.toggle("画面外的其他角色暂停表情", c.x, c.y, se.npc_offscreen_pause ~= false)
     if c4 then setting(ctx, "npc_offscreen_pause", v4) end
+    local c5, v5 = W.toggle("场景 NPC 使用自动表情", c.x + w4 + 24, c.y, se.npc_auto_expression ~= false)
+    if c5 then setting(ctx, "npc_auto_expression", v5) end
     if scene_search then
         c.y = c.y + 34
         local c3, v3, w3 = W.toggle("始终搜索整个场景（其他猎人；名片和菜单自动）", c.x, c.y, se.scene_search_always == true)

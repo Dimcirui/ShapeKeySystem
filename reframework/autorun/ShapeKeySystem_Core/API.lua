@@ -67,7 +67,7 @@ local DEFAULTS = {
     -- 表情每 N 帧读取和计算一次（主角色 / 其他角色），其余帧沿用上次的权重
     expression_interval = 1, actor_expression_interval = 1,
     -- 游戏中超过这个距离（米，0 = 不限）或在画面外的其他角色暂停表情更新，过场不受影响
-    npc_distance = 20, npc_offscreen_pause = true,
+    npc_distance = 20, npc_offscreen_pause = true, npc_auto_expression = true,
     -- 性能模式：定期重扫、全场景搜索、写入阈值和其他角色表情间隔改用更省的值（PERF_MODE）
     performance_mode = false,
     -- hold the face's expression bones at the neutral pose so only the shape keys show expression
@@ -463,7 +463,7 @@ local function build_settings_state()
     for _, k in ipairs({ "hotkey", "hotkey_combo", "hotkey_mod", "ui_scale", "language", "scene_search_always", "periodic_scan_sec",
                          "write_epsilon", "clamp", "cutscene_drive", "sculpt_max", "face_style", "ui_backend",
                          "translate_keys", "expression_enabled", "expression_shape_enabled", "expression_bone_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input",
-                         "npc_distance", "npc_offscreen_pause", "performance_mode" }) do st[k] = cfg[k] end
+                         "npc_distance", "npc_offscreen_pause", "npc_auto_expression", "performance_mode" }) do st[k] = cfg[k] end
     -- 性能模式下实际生效的值（与用户设置不同的项）
     local effective = {}
     for _, k in ipairs({ "periodic_scan_sec", "scene_search_always", "write_epsilon", "actor_expression_interval" }) do
@@ -1408,6 +1408,13 @@ local function scan_full()
         if ok and addr then reuse[addr] = r end
     end
     C.rigs, C.parts, C.sig, C.mesh_name_of = res.rigs, worn, res.sig, res.mesh_name_of
+    -- 场景里不重要的 NPC（adapter.minor_root）：游戏降低了它们的动画频率，读到的表情一顿一顿
+    local minor = SKS.adapter.minor_root
+    for _, r in ipairs(C.rigs) do
+        local ok, is = false, false
+        if minor and not r.primary and r.parent then ok, is = pcall(minor, r.parent) end
+        r.minor = ok and is == true or nil
+    end
     C.instances = res.instances or res.parts
     refresh_rig_params(reuse)
     -- menus spawn their preview hunters late: look again every 3 s there
@@ -1600,6 +1607,40 @@ function link_base_keys()
     end
 end
 
+-- 场景 NPC 的自动表情：不读游戏的表情，只有各自错开的自动眨眼（时长取自动表情的眨眼设置），
+-- 其余信号为 0。信号值 v 写成 P = (v - b) / a，与读到的原始值同一刻度。
+local AUTO_BLINK_MIN, AUTO_BLINK_MAX = 3.0, 7.0
+local function auto_signals(rig, P)
+    for k in pairs(P) do P[k] = nil end
+    local now = clock()
+    local b = rig.auto_blink
+    if not b then
+        -- 每个角色自己的随机数，眨眼时间互不相同
+        local ok, addr = pcall(rig.face.get_address, rig.face)
+        b = { seed = ((ok and tonumber(addr) or 0) + math.floor(now * 1000)) % 2147483648 }
+        rig.auto_blink = b
+    end
+    local function rand()
+        b.seed = (b.seed * 1103515245 + 12345) % 2147483648
+        return b.seed / 2147483648
+    end
+    if not b.at then b.at = now + AUTO_BLINK_MIN + rand() * (AUTO_BLINK_MAX - AUTO_BLINK_MIN) end
+    local bc = Proc.config().blink
+    local speed = Proc.config().speed or 1
+    local close, hold, open = bc.close / speed, bc.hold / speed, bc.open / speed
+    local t, v = now - b.at, 0
+    if t >= close + hold + open then
+        b.at = now + AUTO_BLINK_MIN + rand() * (AUTO_BLINK_MAX - AUTO_BLINK_MIN)
+    elseif t >= 0 then
+        if t < close then v = t / close elseif t < close + hold then v = 1 else v = 1 - (t - close - hold) / open end
+    end
+    if v <= 0 then return end
+    for _, name in ipairs({ "blink.L", "blink.R" }) do
+        local sig = Profile.signals.by_name[name]
+        if sig and sig.key ~= nil and sig.a ~= 0 then P[sig.key] = (v - sig.b) / sig.a end
+    end
+end
+
 -- index: the rig's place in `C.rigs`; rigs update on staggered frames when the interval is above 1.
 local function drive(rig, primary, index)
     local prog = C.prog
@@ -1611,7 +1652,10 @@ local function drive(rig, primary, index)
     local interval = math.floor(tonumber(cfg.expression_interval) or 1)
     local update = expr_on and (interval <= 1 or (C.frame + index) % interval == 0
         or (prog.n > 0 and rig.W[1] == nil) or (rig.primary and rig.playback_epoch ~= Playback.epoch))
-    if update then
+    local auto = rig.minor and cfg.npc_auto_expression ~= false and C.last_gate == "stable"
+    if update and auto then
+        auto_signals(rig, P)
+    elseif update then
         X.read(rig, P, C.inv_full, primary and C.want_signals and state.runtime.ui_open, cfg.eyes, rig.use_eyes)
         if primary then Mocap.drive_signals(rig, P, cfg.eyes.full_deg.yaw, cfg.eyes.full_deg.pitch) end
     end
@@ -2192,7 +2236,7 @@ local SETTING_TYPES = {
     expression_enabled = "boolean", hold_face_bones = "boolean",
     expression_shape_enabled = "boolean", expression_bone_enabled = "boolean",
     expression_interval = { 1, 4 }, actor_expression_interval = { 1, 4 },
-    npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", performance_mode = "boolean",
+    npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", npc_auto_expression = "boolean", performance_mode = "boolean",
     font_scale = { 0.8, 1.6 }, block_input = "boolean",
     hotkey_combo = "boolean", hotkey_mod = "string",
 }
