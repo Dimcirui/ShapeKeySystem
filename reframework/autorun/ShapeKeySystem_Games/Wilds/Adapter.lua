@@ -19,6 +19,7 @@ local L = require("ShapeKeySystem_Core.I18n")
 local Perf = require("ShapeKeySystem_Core.Perf")
 local Profile = require("ShapeKeySystem_Core.Profile")
 local MotionScan = require("ShapeKeySystem_Core.MotionScan")
+local ActorSearch = require("ShapeKeySystem_Games.Wilds.ActorSearch")
 
 local A = {
     id = "mhwilds",
@@ -178,6 +179,22 @@ end
 
 function A.actor_of(face) return npc_actor(face) or "hunter" end
 
+-- 场景里不重要的 NPC（据点和集会所的 NPC 猎人、路人）：根节点名 NPC 开头且不是剧情 NPC
+function A.minor_root(root)
+    local name = go_name(root)
+    return name:find("NPC", 1, true) == 1 and not NPC_BY_ROOT[name]
+end
+
+-- 眉眼的原始通道（降频后抽搐最明显）：fcParam 1-22 眨眼、睁大、眯眼、视线、眉毛，101-108 与
+-- 111-114 眼睑和眉毛的原生通道，以及眉、眼、下眼睑的骨骼信号
+function A.upper_face(key)
+    if type(key) ~= "number" then return false end
+    if key <= 200 then return key <= 22 or (key >= 101 and key <= 108) or (key >= 111 and key <= 114) end
+    local label = A.raw.label(key)
+    return type(label) == "string" and (label:find("^bone%.brow") or label:find("^bone%.eye")
+        or label:find("^bone%.lowerLid")) ~= nil
+end
+
 -- ShapeKeySystem_Native.dll 一次调用列出带 fcParam_001 的 Motion 变换；没有 DLL 时为 nil
 function A.scene_face_candidates()
     local native = rawget(_G, "sks_native")
@@ -272,6 +289,20 @@ function A.additional_faces(cutscene_drive)
     return faces
 end
 
+-- 剧情 NPC 是否在场的签名，变化时重新搜索其他角色（ActorSearch 每秒读一次）
+local function npc_key()
+    local mgr = sdk.get_managed_singleton("app.NpcManager")
+    if not mgr then return "" end
+    local out = {}
+    for i, npc in ipairs(NPCS) do
+        local info = mgr:call("findNpcInfo_NpcId(System.Int32)", npc.id)
+        local obj = info and info:call("get_CharacterValid") and info:call("get_Object")
+        local ok, addr = pcall(function() return obj and obj:get_address() end)
+        out[i] = not obj and "-" or ok and tostring(addr) or "+"
+    end
+    return table.concat(out, ",")
+end
+
 function A.instances_ready(cutscene_drive)
     return actor_scene_kind == "stable" or (actor_scene_kind == "playing" and cutscene_drive == true)
 end
@@ -310,13 +341,20 @@ function A.is_part(name) return (name:find("ch02", 1, true) or name:find("ch03",
 
 -- Only faces and armour parts count: the game hangs props and effects on the hunter during
 -- emotes, and a signature that changed with them dropped and re-armed the rigs every few frames.
--- 子节点地址与上次相同时沿用上次的名字签名，省去逐个读取名字；每 6 次仍完整比对一次，
+-- 子节点地址与上次相同时沿用上次的名字签名，省去逐个读取名字；每 30 次仍完整比对一次，
 -- 以防释放后的地址被新对象复用。缓存只存地址和字符串，不持有引擎对象。
 local sig_cache = {}
-local SIG_FULL_EVERY = 6
+local SIG_FULL_EVERY = 30
 function A.signature(root)
     local owner = npc_roots[root]
     local ok, root_addr, key = pcall(function()
+        local addr = root:get_address()
+        -- ShapeKeySystem_Native.dll 一次列出全部地址，省去逐个调用 get_Child / get_Next
+        local native = rawget(_G, "sks_native")
+        if type(native) == "table" and type(native.child_key) == "function" then
+            local k = native.child_key(addr, owner ~= nil)
+            if type(k) == "string" then return addr, owner and (tostring(owner.face) .. "," .. k) or k end
+        end
         local addrs = {}
         if owner then
             addrs[1] = owner.face
@@ -479,6 +517,10 @@ function A.bind(face, keys)
         addresses[#addresses + 1] = address
     end
     out.addresses = addresses
+    -- the channel numbers in the same order, for joint_z
+    local order = {}
+    for k = 1, #out, 2 do order[#order + 1] = out[k] end
+    out.keys = order
     out.signals = BoneReads.bind(face, keys, bone_sigs, jbn)
     for _, signal in ipairs(out.signals and out.signals.list or {}) do missing[signal.key] = nil end
     out.missing = next(missing) and missing or nil
@@ -488,8 +530,14 @@ end
 -- fcParam z of every bound fcParam joint, one plugin call when the plugin is there
 local function read_fcparams(handle, P, inv_full)
     local native = rawget(_G, "sks_native")
-    local flat = handle.addresses and #handle.addresses > 0 and type(native) == "table"
-        and type(native.joint_positions) == "function" and select(2, pcall(native.joint_positions, handle.addresses))
+    local has = handle.addresses and #handle.addresses > 0 and type(native) == "table"
+    -- joint_z writes the channels straight into P; joint_positions (older plugin) returns a table
+    if has and type(native.joint_z) == "function"
+        and select(2, pcall(native.joint_z, handle.addresses, handle.keys, P, inv_full + 0.0)) == true then
+        return
+    end
+    local flat = has and type(native.joint_positions) == "function"
+        and select(2, pcall(native.joint_positions, handle.addresses))
     if type(flat) == "table" then
         for k = 1, #handle, 2 do
             local z = flat[(k + 1) // 2 * 3]
@@ -569,6 +617,20 @@ function A.gate(frame)
     return true, nil, nil, frame % 5 == 0 and current_stage() or nil
 end
 
+-- root transform address of a hunter that is not the master hunter; nil for the master hunter or
+-- when either cannot be read
+local function other_hunter_root(addr)
+    local ok, master = pcall(function()
+        return sdk.get_managed_singleton("app.PlayerManager"):call("getMasterPlayer")
+            :get_field("<Character>k__BackingField"):get_address()
+    end)
+    if not ok or not master or master == addr then return nil end
+    local found, root = pcall(function()
+        return sdk.to_managed_object(addr):call("get_GameObject"):call("get_Transform"):get_address()
+    end)
+    return found and root or nil
+end
+
 local function hook_post(type_name, method, fn)
     pcall(function()
         local t = sdk.find_type_definition(type_name)
@@ -585,8 +647,9 @@ local function hook_cutscene(T_DEMO, events)
             local m = T_DEMO:get_method(name)
             if m then
                 sdk.hook(m, function()
-                    MotionScan.reset(cutscene_motions)
-                    pcall(events.release, name:match("^[%w_]+"))
+                    -- requestStop 在每次怪物受击时都会调用，没有过场时 Core 直接返回 false
+                    local ok, released = pcall(events.release, name:match("^[%w_]+"))
+                    if not ok or released ~= false then MotionScan.reset(cutscene_motions) end
                 end, nil)
             end
         end)
@@ -622,12 +685,33 @@ function A.init(events)
     _, A.bones_error = load_bones()
 
     hook_cutscene(T_DEMO, events)
-    -- any hunter rebuilt its equipment: the meshes may be new even when the part names are not
-    hook_post("app.HunterCharacter", "onEquipBuildEnd", events.rebuilt)
+    -- any hunter rebuilt its equipment: the meshes may be new even when the part names are not.
+    -- Another hunter (other players, hub hunters) passes its root transform address: Core lets go
+    -- of that hunter alone. The master hunter, or a hunter that cannot be told apart, passes nil.
+    pcall(function()
+        local t = sdk.find_type_definition("app.HunterCharacter")
+        local m = t and t:get_method("onEquipBuildEnd")
+        if not m then return end
+        local this_addr
+        sdk.hook(m, function(args)
+            this_addr = nil
+            pcall(function() this_addr = sdk.to_int64(args[2]) end)
+        end, function(r)
+            local addr = this_addr
+            this_addr = nil
+            local other = addr and other_hunter_root(addr)
+            pcall(events.rebuilt, other)
+            if A.actor_search then A.actor_search.changed() end
+            return r
+        end)
+    end)
     for _, e in ipairs({ { "app.GUI010100", "onOpen" }, { "app.GUI010101", "onOpen" },
                          { "app.GUI010102", "onOpen" }, { "app.GUI010102", "onClose" } }) do
         local name, open = e[1]:sub(5), e[2] == "onOpen"
         hook_post(e[1], e[2], function() events.menu(name, open) end)
+    end
+    if events.rebuilt then
+        A.actor_search = ActorSearch.install(function() return actor_scene_kind end, npc_key)
     end
     -- the guild card preview hunter spawns some time after onOpen
     hook_post("app.GUI040200", "onOpen", function() events.preview(true) end)

@@ -52,10 +52,12 @@ end
 
 -- one read of the conditions. frame: the update counter. wanted (optional): the ids someone reads;
 -- an adapter may skip the others, which then stay unread (nil) this update
-function C.sample(frame, wanted)
+-- continuous: the caller kept sampling since the last call (it may skip frames in between); nil
+-- means only a sample on the previous frame counts as continuous
+function C.sample(frame, wanted, continuous)
     for k in pairs(V) do V[k] = nil end
-    -- not sampled on the previous update (menu, loading): the old HP belongs to another moment
-    if last_frame ~= frame - 1 then last_hp, last_max = nil, nil end
+    -- not sampled since the last update (menu, loading): the old HP belongs to another moment
+    if continuous == false or (continuous == nil and last_frame ~= frame - 1) then last_hp, last_max = nil, nil end
     last_frame = frame
     if not (game and game.sample and game.sample(V, frame, wanted)) then last_hp, last_max = nil, nil; return false end
     local hp, maxhp = V.hp, V.hp_max

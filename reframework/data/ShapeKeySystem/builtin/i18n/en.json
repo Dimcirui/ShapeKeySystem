@@ -843,6 +843,7 @@
   "定期重扫放慢到 30 秒，游戏中不搜索整个场景，其他角色表情隔帧更新；设置里更省的值保持不变": "Periodic rescans every 30 s, no whole-scene search in gameplay, other characters' expressions every other frame; cheaper values in the settings stay as they are",
   "其他角色驱动距离（米，0=不限）": "Other characters' drive distance (m, 0 = unlimited)",
   "画面外的其他角色暂停表情": "Pause other characters' expressions off screen",
+  "场景 NPC 使用自动表情": "Scene NPCs use automatic expressions",
   "审计日志": "Audit log",
   "扫描检查": "Scan checks",
   "条件与程序化": "Conditions & procedural",

@@ -46,19 +46,25 @@ local function outside_screen(head)
 end
 
 -- rig: 有 face（Transform）的角色。player_of() -> 玩家角色的 Transform 或 nil。now 为秒。
+-- 同时记下离玩家的距离（V.distance_of），两项暂停都关掉时也照常测量
 function V.paused(rig, now, player_of)
-    if V.distance <= 0 and not V.offscreen then return false end
     local r = records[rig]
     if r and now - r.at < V.REFRESH and now >= r.at then return r.paused end
     if not r then r = { outside = false }; records[rig] = r end
-    r.at, r.paused = now, false
+    r.at, r.paused, r.dist = now, false, nil
     refresh_shared(now, player_of)
     local head = position(rig.face)
     local x, y, z = vec(head)
     if not x then return false end
-    if V.distance > 0 and origin then
+    local d2
+    if origin then
         local dx, dy, dz = x - origin[1], y - origin[2], z - origin[3]
-        if dx * dx + dy * dy + dz * dz > V.distance * V.distance then
+        d2 = dx * dx + dy * dy + dz * dz
+        r.dist = math.sqrt(d2)
+    end
+    if V.distance <= 0 and not V.offscreen then return false end
+    if V.distance > 0 and d2 then
+        if d2 > V.distance * V.distance then
             r.paused, r.outside = true, false
             return true
         end
@@ -69,6 +75,12 @@ function V.paused(rig, now, player_of)
         r.outside = outside
     end
     return r.paused
+end
+
+-- 上次 V.paused 测得的距离（米）；没测过或读不到位置时为 nil
+function V.distance_of(rig)
+    local r = records[rig]
+    return r and r.dist or nil
 end
 
 function V.reset() records = setmetatable({}, { __mode = "k" }); origin_at = nil end

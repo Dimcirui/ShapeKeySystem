@@ -209,6 +209,24 @@ do
     SKS.on_rebuilt(); ticks(40)
 end
 
+-- another hunter rebuilt its equipment (hub, other players): the master hunter keeps driving, no
+-- full collection, and a burst of rebuilds rescans once
+do
+    local Scene = require("ShapeKeySystem_Core.Scene")
+    local real, full = collectgarbage, 0
+    local real_scan, scans = Scene.scan, 0
+    ticks(40)
+    collectgarbage = function(what, ...) if what == "collect" then full = full + 1 end; return real(what, ...) end
+    Scene.scan = function(opts) if not opts.faces then scans = scans + 1 end; return real_scan(opts) end
+    local n = #writes
+    for i = 1, 5 do SKS.on_rebuilt(0x7777 + i); FC[52] = 0.001 * i; ticks(3) end
+    local kept = #st.scene.rigs == 1 and #writes > n
+    ticks(40)
+    collectgarbage, Scene.scan = real, real_scan
+    check(kept and full == 0, "another hunter's equipment rebuild keeps the master hunter driven, with no full collection")
+    check(scans == 1, "a burst of other hunters' rebuilds rescans once")
+end
+
 -- the other characters' scan and the hunter's never run in the same frame
 do
     local Scene = require("ShapeKeySystem_Core.Scene")
@@ -344,7 +362,7 @@ DEMO.busy = false; ticks(110)
 check(math.abs(WEIGHTS[idx("blendShape1.JawOpen")] - 1.0) < 1e-6, "after cutscene: writing again")
 
 -- stop hook in gameplay (MH Wilds calls requestStop on hits): no cutscene, the face keeps being driven
-SKS.on_release("requestStop")
+check(SKS.on_release("requestStop") == false, "stop hook with no cutscene: reports nothing released")
 local n4 = #writes; FC[52] = 0.004; ticks(2)
 check(#writes > n4, "stop hook with no cutscene: ignored, writing goes on")
 

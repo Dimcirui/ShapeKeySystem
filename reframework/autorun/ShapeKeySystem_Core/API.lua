@@ -67,7 +67,7 @@ local DEFAULTS = {
     -- 表情每 N 帧读取和计算一次（主角色 / 其他角色），其余帧沿用上次的权重
     expression_interval = 1, actor_expression_interval = 1,
     -- 游戏中超过这个距离（米，0 = 不限）或在画面外的其他角色暂停表情更新，过场不受影响
-    npc_distance = 20, npc_offscreen_pause = true,
+    npc_distance = 20, npc_offscreen_pause = true, npc_auto_expression = true,
     -- 性能模式：定期重扫、全场景搜索、写入阈值和其他角色表情间隔改用更省的值（PERF_MODE）
     performance_mode = false,
     -- hold the face's expression bones at the neutral pose so only the shape keys show expression
@@ -308,6 +308,10 @@ local MENU_SCAN_FRAMES = 180
 -- rescan delay after a part or mesh change while driving: meshes found again resume writing at once
 -- (their warm-up survives the drop in C.warm), new ones still warm up
 local QUICK_RESCAN = 2
+-- another hunter's equipment rebuilds: longest wait for the rescan while they keep coming
+local OTHER_SCAN_MAX_WAIT = 120
+-- condition samples per second (SKS.cond_hz overrides it; the offline tests sample every frame)
+local COND_HZ = 20
 
 local function drop_rigs(reason, rescan_after)
     -- 角色接连卸载时（离开据点、换装），每次快速重扫都会被下一个卸载打断：相隔不到 SETTLE_FRAMES
@@ -459,7 +463,7 @@ local function build_settings_state()
     for _, k in ipairs({ "hotkey", "hotkey_combo", "hotkey_mod", "ui_scale", "language", "scene_search_always", "periodic_scan_sec",
                          "write_epsilon", "clamp", "cutscene_drive", "sculpt_max", "face_style", "ui_backend",
                          "translate_keys", "expression_enabled", "expression_shape_enabled", "expression_bone_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input",
-                         "npc_distance", "npc_offscreen_pause", "performance_mode" }) do st[k] = cfg[k] end
+                         "npc_distance", "npc_offscreen_pause", "npc_auto_expression", "performance_mode" }) do st[k] = cfg[k] end
     -- 性能模式下实际生效的值（与用户设置不同的项）
     local effective = {}
     for _, k in ipairs({ "periodic_scan_sec", "scene_search_always", "write_epsilon", "actor_expression_interval" }) do
@@ -964,12 +968,14 @@ local function apply_tuning(force)
     for _, k in ipairs(EYE_TUNING) do cfg.eyes[k] = eyes[k] end
     if SKS.adapter.scoped_bindings then cfg.eyes.neutral = eyes.neutral end
     recompute_gains()
+    C.tuning_rev = (C.tuning_rev or 0) + 1
     build_expression_state(); build_eyes_state(); build_tuning_state()
     if path then log("tuning from %s", path) end
 end
 
 -- an edit of gains / gaze: per part while a binding is in effect, else straight to settings
 local function tuning_changed()
+    C.tuning_rev = (C.tuning_rev or 0) + 1
     if C.tuning.source == "binding" then
         C.tuning.dirty = true
         build_tuning_state()
@@ -1402,6 +1408,13 @@ local function scan_full()
         if ok and addr then reuse[addr] = r end
     end
     C.rigs, C.parts, C.sig, C.mesh_name_of = res.rigs, worn, res.sig, res.mesh_name_of
+    -- 场景里不重要的 NPC（adapter.minor_root）：游戏降低了它们的动画频率，读到的表情一顿一顿
+    local minor = SKS.adapter.minor_root
+    for _, r in ipairs(C.rigs) do
+        local ok, is = false, false
+        if minor and not r.primary and r.parent then ok, is = pcall(minor, r.parent) end
+        r.minor = ok and is == true or nil
+    end
     C.instances = res.instances or res.parts
     refresh_rig_params(reuse)
     -- menus spawn their preview hunters late: look again every 3 s there
@@ -1594,6 +1607,54 @@ function link_base_keys()
     end
 end
 
+-- 场景 NPC 的自动表情（游戏中）：各自错开的自动眨眼（时长取自动表情的眨眼设置）。
+-- keep_mouth：NPC_NEAR 米内，读到的嘴部信号保留，只换掉眉眼（adapter.upper_face）；否则全部为 0。
+-- 信号值 v 写成 P = (v - b) / a，与读到的原始值同一刻度。
+local AUTO_BLINK_MIN, AUTO_BLINK_MAX = 3.0, 7.0
+local NPC_NEAR = 5
+-- the next blink gap from the rig's own LCG (b.seed)
+local function auto_gap(b)
+    b.seed = (b.seed * 1103515245 + 12345) % 2147483648
+    return AUTO_BLINK_MIN + b.seed / 2147483648 * (AUTO_BLINK_MAX - AUTO_BLINK_MIN)
+end
+local function auto_signals(rig, P, keep_mouth)
+    local upper = SKS.adapter.upper_face
+    if keep_mouth and upper then
+        for k in pairs(P) do if upper(k) then P[k] = nil end end
+    else
+        for k in pairs(P) do P[k] = nil end
+    end
+    if rig.angles then
+        for _, side in ipairs({ "L", "R" }) do
+            local a = rig.angles[side]
+            if a then a[1], a[2] = 0, 0 end
+        end
+    end
+    local now = clock()
+    local b = rig.auto_blink
+    if not b then
+        -- 每个角色自己的随机数，眨眼时间互不相同
+        local ok, addr = pcall(rig.face.get_address, rig.face)
+        b = { seed = ((ok and tonumber(addr) or 0) + math.floor(now * 1000)) % 2147483648 }
+        rig.auto_blink = b
+    end
+    if not b.at then b.at = now + auto_gap(b) end
+    local bc = Proc.config().blink
+    local speed = Proc.config().speed or 1
+    local close, hold, open = bc.close / speed, bc.hold / speed, bc.open / speed
+    local t, v = now - b.at, 0
+    if t >= close + hold + open then
+        b.at = now + auto_gap(b)
+    elseif t >= 0 then
+        if t < close then v = t / close elseif t < close + hold then v = 1 else v = 1 - (t - close - hold) / open end
+    end
+    if v <= 0 then return end
+    for _, name in ipairs({ "blink.L", "blink.R" }) do
+        local sig = Profile.signals.by_name[name]
+        if sig and sig.key ~= nil and sig.a ~= 0 then P[sig.key] = (v - sig.b) / sig.a end
+    end
+end
+
 -- index: the rig's place in `C.rigs`; rigs update on staggered frames when the interval is above 1.
 local function drive(rig, primary, index)
     local prog = C.prog
@@ -1605,7 +1666,24 @@ local function drive(rig, primary, index)
     local interval = math.floor(tonumber(cfg.expression_interval) or 1)
     local update = expr_on and (interval <= 1 or (C.frame + index) % interval == 0
         or (prog.n > 0 and rig.W[1] == nil) or (rig.primary and rig.playback_epoch ~= Playback.epoch))
-    if update then
+    -- 场景 NPC：游戏中远处或画面外暂停，NPC_NEAR 米外只有自动眨眼，NPC_NEAR 米内读嘴部。
+    -- 性能模式下任何时候（含过场、不论开关）都只用自动眨眼；关闭表情时 update 已为 false
+    local perf = cfg.performance_mode == true
+    local gameplay = C.last_gate == "stable"
+    local minor = rig.minor and (perf or (cfg.npc_auto_expression ~= false and gameplay))
+    local near = false
+    if minor and gameplay then
+        if rig.W[1] ~= nil and ActorView.paused(rig, clock(), SKS.adapter.primary_root) then
+            update = false
+        else
+            local d = ActorView.distance_of(rig)
+            near = not perf and d ~= nil and d <= NPC_NEAR
+        end
+    end
+    if update and minor then
+        if near then X.read(rig, P, C.inv_full, false, cfg.eyes, false) end
+        auto_signals(rig, P, near)
+    elseif update then
         X.read(rig, P, C.inv_full, primary and C.want_signals and state.runtime.ui_open, cfg.eyes, rig.use_eyes)
         if primary then Mocap.drive_signals(rig, P, cfg.eyes.full_deg.yaw, cfg.eyes.full_deg.pitch) end
     end
@@ -1827,6 +1905,7 @@ end
 -- 不再每帧复制眼部设置。
 -- 引擎能直接给出通道名时（荒野）不建名字哈希表：首次建表要把所有已知名字哈希一遍
 local actor_opts = { tuning = function() return fallback_tuning() end,
+    tuning_rev = function() return C.tuning_rev or 0 end,
     known = function() return (not Writer.M_CNAME or SKS.adapter.hash_names) and known_names() or nil end }
 local actor_now = 0
 local function player_root() return SKS.adapter.primary_root and SKS.adapter.primary_root() end
@@ -1870,6 +1949,8 @@ local function tick()
     if stage ~= nil then
         if C.stage ~= nil and C.stage ~= stage then
             drop_rigs(string.format("map changed (%d -> %d)", C.stage, stage), Guard.SETTLE_FRAMES)
+            local search = SKS.adapter.actor_search
+            if search and search.sequence then search.sequence() end
             -- 同地址的表情目标也须在新地图重新预热，然后才能绑定部件骨骼。
             C.warm = nil
         end
@@ -1916,7 +1997,8 @@ local function tick()
         local due = f >= (C.actors_at or 0)
         if search then due = search.due(due) end
         if due then
-            C.actors_at = search and math.huge or f + 60
+            -- search.periodic: the adapter keeps the 60-frame search for now (Wilds cutscenes)
+            C.actors_at = (search and not (search.periodic and search.periodic())) and math.huge or f + 60
             refresh_actors()
         end
     end
@@ -1969,6 +2051,11 @@ local function tick()
     elseif f % 30 == 0 and #C.rigs == 0 and #C.scan_at == 0 and Scene.runtime_signature(Scene.primary_root()) ~= C.sig then
         request_rescan(Guard.SETTLE_FRAMES)
     end
+    -- 其他猎人重建装备：最后一次之后 SETTLE_FRAMES 帧重扫一次，连续不断时最多等 OTHER_SCAN_MAX_WAIT 帧
+    if C.other_scan_at and (f >= C.other_scan_at or f - C.other_rebuilt_at >= OTHER_SCAN_MAX_WAIT) then
+        C.other_scan_at, C.other_rebuilt_at = nil, nil
+        request_rescan(1)
+    end
     local due = false
     for i = #C.scan_at, 1, -1 do
         if f >= C.scan_at[i] then due = true; table.remove(C.scan_at, i) end
@@ -1996,8 +2083,18 @@ local function tick()
     local cond_start = timer()
     if C.cond_live then
         -- 没有被引用的条件时不调用游戏适配器
-        local wanted = wanted_conditions()
-        if wanted == nil or next(wanted) ~= nil then Cnd.sample(f, wanted) else Cnd.clear() end
+        -- 每秒采样 SKS.cond_hz 次（0 = 每帧），其余帧沿用上次的结果；中间有一帧没在采样时
+        -- 血量基线重新建立
+        if C.cond_live_frame ~= f - 1 then C.cond_gap = true end
+        C.cond_live_frame = f
+        local hz = SKS.cond_hz or COND_HZ
+        if hz <= 0 or now >= (C.cond_next or 0) then
+            local step = hz > 0 and 1 / hz or 0
+            C.cond_next = (C.cond_next and now - C.cond_next < step) and C.cond_next + step or now + step
+            local wanted = wanted_conditions()
+            if wanted == nil or next(wanted) ~= nil then Cnd.sample(f, wanted, not C.cond_gap) else Cnd.clear() end
+            C.cond_gap = false
+        end
     end
     Perf.record("cond_sample", timer() - cond_start)
     if CondExpr.update(C.cond_live and CondExpr.current ~= nil) then Sculpt.mark_dynamic() end
@@ -2167,7 +2264,7 @@ local SETTING_TYPES = {
     expression_enabled = "boolean", hold_face_bones = "boolean",
     expression_shape_enabled = "boolean", expression_bone_enabled = "boolean",
     expression_interval = { 1, 4 }, actor_expression_interval = { 1, 4 },
-    npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", performance_mode = "boolean",
+    npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", npc_auto_expression = "boolean", performance_mode = "boolean",
     font_scale = { 0.8, 1.6 }, block_input = "boolean",
     hotkey_combo = "boolean", hotkey_mod = "string",
 }
@@ -3224,7 +3321,10 @@ function SKS.init(adapter)
     if type(saved) == "table" then I18n.set(saved.language) end
     ActorInstances.init(adapter)
     Actors.init(adapter)
-    if Actors.enabled() then ActorInstances.faces = Actors.instance_faces end
+    if Actors.enabled() then
+        ActorInstances.faces = Actors.instance_faces
+        ActorInstances.faces_rev = function() return Actors.rev end
+    end
     for k in pairs(selections) do selections[k] = nil end
     C.sel_actor, C.actor_choices = nil, {}
     -- 后台也用同一份手选记录，切走时角色继续按当前配置写入。
@@ -3314,7 +3414,6 @@ end
 
 -- skip / stop / unload (pre-hook): let go before the game destroys the cutscene actors
 function SKS.on_release(reason)
-    Trail.event("hook %s (cs active %s, released %s, rigs %d)", tostring(reason), tostring(CS.active), tostring(CS.released), #C.rigs)
     -- MH Wilds calls requestStop on every monster hit, cutscene or not (HP loss from equipment
     -- skills does not); releasing there blanked the face for a full rescan delay. With no
     -- cutscene and only the master hunter driven nothing is torn down, so stop / skip are ignored.
@@ -3323,8 +3422,10 @@ function SKS.on_release(reason)
     if reason ~= "unload" and C.last_gate == "stable" then
         local all_primary = true
         for _, r in ipairs(C.rigs) do if not r.primary then all_primary = false end end
-        if all_primary then Trail.event("hook %s ignored: no cutscene", tostring(reason)); return end
+        -- 每次受击都会走到这里：不写日志，直接返回
+        if all_primary then return false end
     end
+    Trail.event("hook %s (cs active %s, released %s, rigs %d)", tostring(reason), tostring(CS.active), tostring(CS.released), #C.rigs)
     zero_ready_targets(reason)   -- the meshes are still valid in the pre-hook
     CS.released, CS.released_at = true, C.frame
     CS.status = tostring(reason) .. ": released until the next segment"
@@ -3332,6 +3433,7 @@ function SKS.on_release(reason)
     C.scan_at = {}
     -- in case the game never reports the cutscene as busy afterwards
     if not CS.active then request_rescan(Guard.SETTLE_FRAMES * 4) end
+    return true
 end
 
 -- a cutscene segment starts (pre-hook)
@@ -3343,7 +3445,27 @@ function SKS.on_segment(index)
     C.scan_at = {}
 end
 
-function SKS.on_rebuilt()
+-- other_root: transform address of another hunter whose equipment was rebuilt (other players and
+-- the hunters in the gathering hub). In stable gameplay only the rigs on that hunter are let go,
+-- the master hunter keeps driving and nothing runs a full GC; one rescan follows the last of a
+-- burst (a hub fills with hunters over several seconds).
+function SKS.on_rebuilt(other_root)
+    if other_root and C.last_gate == "stable" and not C.menu and not C.preview_open and not C.cs_scene_search then
+        local light = true
+        for i = #C.rigs, 1, -1 do
+            local r = C.rigs[i]
+            if not r.primary and r.parent and root_address(r.parent) == other_root then
+                if not retire_rig(i, r.label .. ": equipment rebuilt") then light = false; break end
+            end
+        end
+        if light then
+            local search = SKS.adapter and SKS.adapter.actor_search
+            if search and search.changed then search.changed() end
+            C.other_rebuilt_at = C.other_rebuilt_at or C.frame
+            C.other_scan_at = C.frame + Guard.SETTLE_FRAMES
+            return
+        end
+    end
     local search = SKS.adapter and SKS.adapter.actor_search
     if search then search.rebuilt() end
     ActorInstances.release("actor lifecycle changed")

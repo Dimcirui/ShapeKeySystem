@@ -357,6 +357,8 @@ function D.draw()
         if changed then call("set_setting", { key = "npc_distance", value = v }) end
         changed, v = imgui.checkbox(L.tr("画面外的其他角色暂停表情"), se.npc_offscreen_pause ~= false)
         if changed then call("set_setting", { key = "npc_offscreen_pause", value = v }) end
+        changed, v = imgui.checkbox(L.tr("场景 NPC 使用自动表情"), se.npc_auto_expression ~= false)
+        if changed then call("set_setting", { key = "npc_auto_expression", value = v }) end
         for k, ev in pairs(se.effective or {}) do imgui.text(L.f("性能模式下 %s：%s", k, tostring(ev))) end
         changed, v = imgui.checkbox(L.tr("截断到 0..1"), se.clamp)
         if changed then call("set_setting", { key = "clamp", value = v }) end

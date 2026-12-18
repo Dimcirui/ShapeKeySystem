@@ -20,23 +20,27 @@ local Perf = require("ShapeKeySystem_Core.Perf")
 local Trail = require("ShapeKeySystem_Core.Trail")
 local M = { state = { rev = 0, instances = {}, errors = {} } }
 M.faces = nil   -- function returning the faces to drive (API sets it with Core/Actors.lua)
+M.faces_rev = nil   -- function returning a number that changes whenever M.faces may (Actors.rev)
 -- function(actor) -> the sculpt config / key group options another plugin picked for that character
 -- ({sculpt, folder, groups = {[group] = option}}) or nil; replaces the binding's choice here
 M.selection = nil
 local adapter, rigs, frame, next_scan = nil, {}, 0, 0
 -- 上次完整扫描的输入（scan_key）。定期扫描时输入未变即跳过；释放、选择变化和部件失效时清空。
 local scanned_key = nil
+-- periodic check (M.tick): fresh = the last full check ran without errors and nothing asked for a
+-- new one since
+local quick_seen, checks, fresh = nil, 0, false
 local auto_profiles, auto_registry, auto_count = {}, nil, 0
 
 function M.init(game)
     adapter = game
-    rigs, frame, next_scan, scanned_key = {}, 0, 0, nil
+    rigs, frame, next_scan, scanned_key, fresh = {}, 0, 0, nil, false
     M.state.instances, M.state.errors = {}, {}
     auto_profiles, auto_registry, auto_count = {}, nil, 0
 end
 
 function M.release(reason)
-    rigs, scanned_key, M.scanned_frame = {}, nil, nil
+    rigs, scanned_key, M.scanned_frame, fresh = {}, nil, nil, false
     next_scan = frame + Guard.SETTLE_FRAMES
     M.state.instances, M.state.reason = {}, reason
     M.state.rev = M.state.rev + 1
@@ -292,6 +296,17 @@ local function scan_options(options)
     return o
 end
 
+-- The periodic check without serializing the tuning: identities and revision numbers only
+-- (options.tuning_rev and M.faces_rev). nil when either is missing: every check is a full one.
+local FULL_CHECK_EVERY = 10
+local function quick_key(options)
+    if not options.tuning_rev or not M.faces_rev then return nil end
+    local known = options.known
+    if type(known) == "function" then known = known() end
+    return table.concat({ tostring(options.profile), tostring(options.tuning_rev()), tostring(known),
+        tostring(Profile.registry), tostring(Presets.sculpt_list), tostring(M.faces_rev()) }, "|")
+end
+
 -- Everything a scan's result depends on that can change without a part rebuild: the faces, the
 -- profile and tuning, and the loaded profile / sculpt lists. Parts are checked every frame by
 -- valid(); edited bindings and every full scan of the edited character call refresh_soon.
@@ -375,8 +390,15 @@ local function driver_target(rig, norm, name)
     return hit
 end
 
+-- 每帧核对角色树的签名：部件一换就不再写旧网格。荒野有原生插件时只是一次调用加缓存比较
 local function valid(rig)
     return Scene.runtime_signature(rig.parent) == rig.psig
+end
+
+-- 预热完成后每帧只做 2 次调用的检查（Guard.mesh_still_ready）
+local function target_ready(target)
+    if target.stable >= Guard.STABLE_FRAMES then return Guard.mesh_still_ready(target.mesh) end
+    return Guard.mesh_ready(target.mesh)
 end
 
 local function has_work(rig)
@@ -434,7 +456,7 @@ local function drive(rig, options, index, in_cutscene)
         end
     end
     for _, target in ipairs(rig.targets) do
-        if not Guard.mesh_ready(target.mesh) then target.stable = 0
+        if not target_ready(target) then target.stable = 0
         elseif target.stable < Guard.STABLE_FRAMES then target.stable = target.stable + 1
         else
             local writes = Writer.write_target(target, out, false, options.epsilon, target.base, Sculpt.mix, skip)
@@ -445,7 +467,7 @@ local function drive(rig, options, index, in_cutscene)
         end
     end
     for _, target in ipairs(rig.manual) do
-        if not Guard.mesh_ready(target.mesh) then target.stable = 0
+        if not target_ready(target) then target.stable = 0
         elseif target.stable < Guard.STABLE_FRAMES then target.stable = target.stable + 1
         else
             for _, value in ipairs(target.values) do
@@ -466,7 +488,7 @@ local function drive(rig, options, index, in_cutscene)
             local restore = v == nil and hit.held
             if restore then v = hit.base end
             if v ~= nil then
-                if not Guard.mesh_ready(hit.mesh) then hit.stable = 0
+                if not target_ready(hit) then hit.stable = 0
                 elseif hit.stable < Guard.STABLE_FRAMES then hit.stable = hit.stable + 1
                 elseif Writer.set_weight(hit.mesh, hit.idx, v, hit.name) then hit.held = not restore end
             end
@@ -499,19 +521,29 @@ function M.tick(current_frame, options)
         if #rigs > 0 then M.release("实例驱动暂停") end
         return
     end
+    -- 每 60 帧复查一次：只比较版本号和身份（quick_key），没变就跳过；每 FULL_CHECK_EVERY 次仍
+    -- 完整比较一次，兜住没有记版本号的改动
     if frame >= next_scan then
         next_scan = frame + 60
-        Guard.hold()
-        local scanned, why = pcall(function()
-            local o = scan_options(options)
-            local faces = M.faces and M.faces() or adapter.additional_faces()
-            local key = scan_key(o, faces)
-            if key and key == scanned_key and #M.state.errors == 0 then return end
-            M.scanned_frame = frame
-            scan(o, faces)
-            scanned_key = #M.state.errors == 0 and key or nil
-        end)
-        if not scanned then M.release("实例扫描中断"); M.state.errors = {tostring(why)}; return end
+        checks = checks + 1
+        local okq, quick = pcall(quick_key, options)
+        if not okq then quick = nil end
+        local skip = fresh and quick ~= nil and quick == quick_seen and checks % FULL_CHECK_EVERY ~= 0
+        quick_seen = quick
+        if not skip then
+            Guard.hold()
+            local scanned, why = pcall(function()
+                local o = scan_options(options)
+                local faces = M.faces and M.faces() or adapter.additional_faces()
+                local key = scan_key(o, faces)
+                if key and key == scanned_key and #M.state.errors == 0 then return end
+                M.scanned_frame = frame
+                scan(o, faces)
+                scanned_key = #M.state.errors == 0 and key or nil
+            end)
+            if not scanned then M.release("实例扫描中断"); M.state.errors = {tostring(why)}; return end
+            fresh = #M.state.errors == 0
+        end
     end
     for i = #rigs, 1, -1 do
         local rig = rigs[i]
@@ -522,7 +554,7 @@ function M.tick(current_frame, options)
         if not driven or not alive then
             if not driven then M.state.errors[#M.state.errors+1] = tostring(alive) end
             table.remove(rigs, i)
-            scanned_key = nil
+            scanned_key, fresh = nil, false
             next_scan = math.min(next_scan, frame + Guard.SETTLE_FRAMES)
         end
     end
@@ -532,7 +564,7 @@ end
 -- the next tick scans again in full (a selection or binding changed); rigs whose token is
 -- unchanged are kept
 function M.refresh_soon()
-    scanned_key = nil
+    scanned_key, fresh = nil, false
     next_scan = math.min(next_scan, frame + 1)
 end
 

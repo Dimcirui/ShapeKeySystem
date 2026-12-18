@@ -543,4 +543,13 @@ do
     check(drv and exported(drv).groups[1].rows[1].key == "NoSuchKey", "export: the driver set is copied")
     check(res and res.path == "reframework/data/ShapeKeySystem/export/me/", "export: the result names the export folder")
 end
+-- sampled a few frames apart (20 times a second in game): a hit in between still counts, a gap does not
+do
+    HEALTH.hp = 150; Cnd.sample(50000, nil, false)
+    HEALTH.hp = 140; Cnd.sample(50003, nil, true)
+    check(Cnd.V.hp_decreased == true, "conditions: HP lost between samples three frames apart is a hit")
+    HEALTH.hp = 130; Cnd.sample(50010, nil, false)
+    check(Cnd.V.hp_decreased == false, "conditions: after a gap in sampling the HP is a new baseline")
+    HEALTH.hp = 150; Cnd.sample(50011, nil, false); ticks(2)
+end
 print("COND FAILS:", cf)

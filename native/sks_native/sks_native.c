@@ -884,6 +884,32 @@ static int l_joint_positions(lua_State *L)
     return 1;
 }
 
+/* joint_z({joint...}, {key...}, P, scale) -> true: P[key[i]] = local z of joint[i] * scale, 0 for a
+   joint that cannot be read (MH Wilds fcParam joints carry their value in z). No table per call. */
+static int l_joint_z(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    luaL_checktype(L, 3, LUA_TTABLE);
+    lua_Number scale = luaL_checknumber(L, 4);
+    if (resolve_read_methods() != 1) { lua_pushnil(L); lua_pushstring(L, "joint methods missing"); return 2; }
+    lua_Integer n = luaL_len(L, 1);
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, i);
+        void *joint = (void *)(uintptr_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        float p[3];
+        Ret r;
+        lua_Number v = 0;
+        if (managed(joint) && call0(RM.local_position, joint, &r)) { memcpy(p, r.bytes, sizeof(p)); v = p[2] * scale; }
+        lua_rawgeti(L, 2, i);
+        lua_pushnumber(L, v);
+        lua_rawset(L, 3);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 /* tap_weights(mesh, {channel index...}) -> {channel count | false, limit | false, weight | false, ...};
    channels at or above the limit are not read | nil, error */
 static int l_tap_weights(lua_State *L)
@@ -956,6 +982,47 @@ static int l_layout_walk(lua_State *L)
     return 1;
 }
 
+/* child_key(transform, recursive) -> "addr,addr,..." | nil, error
+   recursive false: the direct children in order. true: the transform and all its descendants,
+   depth first (the order of a Lua walk over get_Child / get_Next). At most 4096 nodes. */
+#define CHILD_KEY_MAX 4096
+static void child_key_walk(luaL_Buffer *b, void *tr, int recursive, int depth, int *count)
+{
+    Ret r;
+    if (recursive) {
+        char num[24];
+        snprintf(num, sizeof(num), "%lld,", (long long)(uintptr_t)tr);
+        luaL_addstring(b, num);
+        ++*count;
+        if (depth > 32) return;
+    }
+    void *child = call0(RM.child, tr, &r) ? r.ptr : NULL;
+    while (child && *count < CHILD_KEY_MAX) {
+        if (recursive) child_key_walk(b, child, 1, depth + 1, count);
+        else {
+            char num[24];
+            snprintf(num, sizeof(num), "%lld,", (long long)(uintptr_t)child);
+            luaL_addstring(b, num);
+            ++*count;
+        }
+        child = call0(RM.next, child, &r) ? r.ptr : NULL;
+    }
+}
+
+static int l_child_key(lua_State *L)
+{
+    void *root = (void *)check_address(L, 1);
+    int recursive = lua_toboolean(L, 2);
+    if (resolve_read_methods() != 1) { lua_pushnil(L); lua_pushstring(L, "transform methods missing"); return 2; }
+    if (!managed(root)) { lua_pushnil(L); lua_pushstring(L, "not a managed object"); return 2; }
+    luaL_Buffer b;
+    luaL_buffinit(L, &b);
+    int count = 0;
+    child_key_walk(&b, root, recursive, 0, &count);
+    luaL_pushresult(&b);
+    return 1;
+}
+
 static int l_version(lua_State *L) { lua_pushinteger(L, NATIVE_VERSION); return 1; }
 
 /* now() -> seconds from QueryPerformanceCounter, for the per-stage timings (os.clock counts whole
@@ -980,7 +1047,7 @@ static void sks_register(lua_State *L)
         { "pose_free", l_pose_free }, { "pose_read", l_pose_read }, { "write_weights", l_write_weights },
         { "motion_meshes", l_motion_meshes }, { "motion_joints", l_motion_joints }, { "motion_curves", l_motion_curves },
         { "joint_poses", l_joint_poses }, { "joint_positions", l_joint_positions }, { "tap_weights", l_tap_weights }, { "layout_walk", l_layout_walk },
-        { "now", l_now }, { "joint_read", l_joint_read },
+        { "now", l_now }, { "joint_read", l_joint_read }, { "child_key", l_child_key }, { "joint_z", l_joint_z },
         { NULL, NULL } };
     lua_newtable(L);
     luaL_setfuncs(L, fns, 0);
