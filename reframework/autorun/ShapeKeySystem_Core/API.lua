@@ -310,6 +310,8 @@ local MENU_SCAN_FRAMES = 180
 local QUICK_RESCAN = 2
 -- another hunter's equipment rebuilds: longest wait for the rescan while they keep coming
 local OTHER_SCAN_MAX_WAIT = 120
+-- condition samples per second (SKS.cond_hz overrides it; the offline tests sample every frame)
+local COND_HZ = 20
 
 local function drop_rigs(reason, rescan_after)
     -- 角色接连卸载时（离开据点、换装），每次快速重扫都会被下一个卸载打断：相隔不到 SETTLE_FRAMES
@@ -2006,8 +2008,18 @@ local function tick()
     local cond_start = timer()
     if C.cond_live then
         -- 没有被引用的条件时不调用游戏适配器
-        local wanted = wanted_conditions()
-        if wanted == nil or next(wanted) ~= nil then Cnd.sample(f, wanted) else Cnd.clear() end
+        -- 每秒采样 SKS.cond_hz 次（0 = 每帧），其余帧沿用上次的结果；中间有一帧没在采样时
+        -- 血量基线重新建立
+        if C.cond_live_frame ~= f - 1 then C.cond_gap = true end
+        C.cond_live_frame = f
+        local hz = SKS.cond_hz or COND_HZ
+        if hz <= 0 or now >= (C.cond_next or 0) then
+            local step = hz > 0 and 1 / hz or 0
+            C.cond_next = (C.cond_next and now - C.cond_next < step) and C.cond_next + step or now + step
+            local wanted = wanted_conditions()
+            if wanted == nil or next(wanted) ~= nil then Cnd.sample(f, wanted, not C.cond_gap) else Cnd.clear() end
+            C.cond_gap = false
+        end
     end
     Perf.record("cond_sample", timer() - cond_start)
     if CondExpr.update(C.cond_live and CondExpr.current ~= nil) then Sculpt.mark_dynamic() end

@@ -884,6 +884,32 @@ static int l_joint_positions(lua_State *L)
     return 1;
 }
 
+/* joint_z({joint...}, {key...}, P, scale) -> true: P[key[i]] = local z of joint[i] * scale, 0 for a
+   joint that cannot be read (MH Wilds fcParam joints carry their value in z). No table per call. */
+static int l_joint_z(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    luaL_checktype(L, 3, LUA_TTABLE);
+    lua_Number scale = luaL_checknumber(L, 4);
+    if (resolve_read_methods() != 1) { lua_pushnil(L); lua_pushstring(L, "joint methods missing"); return 2; }
+    lua_Integer n = luaL_len(L, 1);
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, i);
+        void *joint = (void *)(uintptr_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        float p[3];
+        Ret r;
+        lua_Number v = 0;
+        if (managed(joint) && call0(RM.local_position, joint, &r)) { memcpy(p, r.bytes, sizeof(p)); v = p[2] * scale; }
+        lua_rawgeti(L, 2, i);
+        lua_pushnumber(L, v);
+        lua_rawset(L, 3);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 /* tap_weights(mesh, {channel index...}) -> {channel count | false, limit | false, weight | false, ...};
    channels at or above the limit are not read | nil, error */
 static int l_tap_weights(lua_State *L)
@@ -1021,7 +1047,7 @@ static void sks_register(lua_State *L)
         { "pose_free", l_pose_free }, { "pose_read", l_pose_read }, { "write_weights", l_write_weights },
         { "motion_meshes", l_motion_meshes }, { "motion_joints", l_motion_joints }, { "motion_curves", l_motion_curves },
         { "joint_poses", l_joint_poses }, { "joint_positions", l_joint_positions }, { "tap_weights", l_tap_weights }, { "layout_walk", l_layout_walk },
-        { "now", l_now }, { "joint_read", l_joint_read }, { "child_key", l_child_key },
+        { "now", l_now }, { "joint_read", l_joint_read }, { "child_key", l_child_key }, { "joint_z", l_joint_z },
         { NULL, NULL } };
     lua_newtable(L);
     luaL_setfuncs(L, fns, 0);

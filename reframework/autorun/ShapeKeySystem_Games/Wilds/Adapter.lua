@@ -325,10 +325,10 @@ function A.is_part(name) return (name:find("ch02", 1, true) or name:find("ch03",
 
 -- Only faces and armour parts count: the game hangs props and effects on the hunter during
 -- emotes, and a signature that changed with them dropped and re-armed the rigs every few frames.
--- 子节点地址与上次相同时沿用上次的名字签名，省去逐个读取名字；每 6 次仍完整比对一次，
+-- 子节点地址与上次相同时沿用上次的名字签名，省去逐个读取名字；每 30 次仍完整比对一次，
 -- 以防释放后的地址被新对象复用。缓存只存地址和字符串，不持有引擎对象。
 local sig_cache = {}
-local SIG_FULL_EVERY = 6
+local SIG_FULL_EVERY = 30
 function A.signature(root)
     local owner = npc_roots[root]
     local ok, root_addr, key = pcall(function()
@@ -501,6 +501,10 @@ function A.bind(face, keys)
         addresses[#addresses + 1] = address
     end
     out.addresses = addresses
+    -- the channel numbers in the same order, for joint_z
+    local order = {}
+    for k = 1, #out, 2 do order[#order + 1] = out[k] end
+    out.keys = order
     out.signals = BoneReads.bind(face, keys, bone_sigs, jbn)
     for _, signal in ipairs(out.signals and out.signals.list or {}) do missing[signal.key] = nil end
     out.missing = next(missing) and missing or nil
@@ -510,8 +514,14 @@ end
 -- fcParam z of every bound fcParam joint, one plugin call when the plugin is there
 local function read_fcparams(handle, P, inv_full)
     local native = rawget(_G, "sks_native")
-    local flat = handle.addresses and #handle.addresses > 0 and type(native) == "table"
-        and type(native.joint_positions) == "function" and select(2, pcall(native.joint_positions, handle.addresses))
+    local has = handle.addresses and #handle.addresses > 0 and type(native) == "table"
+    -- joint_z writes the channels straight into P; joint_positions (older plugin) returns a table
+    if has and type(native.joint_z) == "function"
+        and select(2, pcall(native.joint_z, handle.addresses, handle.keys, P, inv_full + 0.0)) == true then
+        return
+    end
+    local flat = has and type(native.joint_positions) == "function"
+        and select(2, pcall(native.joint_positions, handle.addresses))
     if type(flat) == "table" then
         for k = 1, #handle, 2 do
             local z = flat[(k + 1) // 2 * 3]

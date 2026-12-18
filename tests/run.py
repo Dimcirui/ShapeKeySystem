@@ -121,6 +121,8 @@ G.py_measure = py_measure
 L.execute('dofile("%s")' % os.path.join(GAME, "autorun", "ShapeKeySystem.lua").replace("\\", "/"))
 # REFramework finds autorun modules only while scripts load: later requires of files fail
 L.execute('package.searchers[2] = function(name) return "autorun module after load: " .. name end')
+# conditions every frame here (the game samples 20 times a second): checks step frame by frame
+L.execute('package.loaded["ShapeKeySystem_Core.API"].cond_hz = 0')
 G.TESTS_DIR = HERE.replace("\\", "/")
 L.execute(open(os.path.join(HERE, "tests.lua"), encoding="utf-8").read())
 # SKS_LANG=en: tests_ui takes its page screenshots (--shots) in that interface language

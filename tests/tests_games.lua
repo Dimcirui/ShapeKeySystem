@@ -552,7 +552,7 @@ do
     check(wink and near(wink(ctx), 0.375), "maya: smiling eyes fade as the eye closes")
 end
 
--- Wilds part signature: unchanged child addresses reuse the names, with a full read every 6 checks
+-- Wilds part signature: unchanged child addresses reuse the names, with a full read every 30 checks
 do
     local reads = 0
     local function node(addr, name)
@@ -579,8 +579,24 @@ do
     check(Wilds.signature(root) == "Player_Face|ch03_002_0013", "Wilds signature: a new child address reads the names again")
     helm.rename("ch03_003_0013")
     local seen
-    for _ = 1, 7 do seen = Wilds.signature(root) end
+    for _ = 1, 31 do seen = Wilds.signature(root) end
     check(seen == "Player_Face|ch03_003_0013", "Wilds signature: a reused address is caught by the periodic full read")
+end
+
+-- Wilds fcParam read with ShapeKeySystem_Native.dll: joint_z writes the channels straight into P
+do
+    local saved = rawget(_G, "sks_native")
+    local seen
+    _G.sks_native = { joint_z = function(addrs, keys, P, scale)
+        seen = { addrs[1], keys[1], scale }
+        P[keys[1]] = 0.004 * scale
+        return true
+    end, joint_positions = function() error("not used") end }
+    local P = {}
+    Wilds.read({ 7, {}, addresses = { 0x70 }, keys = { 7 } }, P, 100)
+    check(seen and seen[1] == 0x70 and seen[2] == 7 and math.abs(P[7] - 0.4) < 1e-9 and math.type(seen[3]) == "float",
+        "Wilds read: one joint_z call fills the fcParam channels")
+    _G.sks_native = saved
 end
 
 -- Wilds part signature with ShapeKeySystem_Native.dll: one child_key call replaces the child walk

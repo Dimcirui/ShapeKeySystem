@@ -375,8 +375,15 @@ local function driver_target(rig, norm, name)
     return hit
 end
 
+-- 每帧核对角色树的签名：部件一换就不再写旧网格。荒野有原生插件时只是一次调用加缓存比较
 local function valid(rig)
     return Scene.runtime_signature(rig.parent) == rig.psig
+end
+
+-- 预热完成后每帧只做 2 次调用的检查（Guard.mesh_still_ready）
+local function target_ready(target)
+    if target.stable >= Guard.STABLE_FRAMES then return Guard.mesh_still_ready(target.mesh) end
+    return Guard.mesh_ready(target.mesh)
 end
 
 local function has_work(rig)
@@ -434,7 +441,7 @@ local function drive(rig, options, index, in_cutscene)
         end
     end
     for _, target in ipairs(rig.targets) do
-        if not Guard.mesh_ready(target.mesh) then target.stable = 0
+        if not target_ready(target) then target.stable = 0
         elseif target.stable < Guard.STABLE_FRAMES then target.stable = target.stable + 1
         else
             local writes = Writer.write_target(target, out, false, options.epsilon, target.base, Sculpt.mix, skip)
@@ -445,7 +452,7 @@ local function drive(rig, options, index, in_cutscene)
         end
     end
     for _, target in ipairs(rig.manual) do
-        if not Guard.mesh_ready(target.mesh) then target.stable = 0
+        if not target_ready(target) then target.stable = 0
         elseif target.stable < Guard.STABLE_FRAMES then target.stable = target.stable + 1
         else
             for _, value in ipairs(target.values) do
@@ -466,7 +473,7 @@ local function drive(rig, options, index, in_cutscene)
             local restore = v == nil and hit.held
             if restore then v = hit.base end
             if v ~= nil then
-                if not Guard.mesh_ready(hit.mesh) then hit.stable = 0
+                if not target_ready(hit) then hit.stable = 0
                 elseif hit.stable < Guard.STABLE_FRAMES then hit.stable = hit.stable + 1
                 elseif Writer.set_weight(hit.mesh, hit.idx, v, hit.name) then hit.held = not restore end
             end
