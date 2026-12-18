@@ -24,6 +24,10 @@
 -- dictionary does not list is a compile error, so typos are not mistaken for missing signals.
 -- A game with no dictionary at all (no builtin/<id>/signals.json) has no signals: every name
 -- compiles as no_signal.
+-- Raw keys the adapter's `raw.is_bone` accepts are face bone readings. With any in the dictionary
+-- (`has_bone`) signal and `p` nodes scale their game raws and their bone raws apart, by the
+-- channel group's pair in ctx.SS (Expression.source_gains), so bone expressions get their own
+-- strength and switch; without ctx.SS nothing is scaled.
 -- Signals the procedural layer generates (`Procedural.SIGNALS`) compile through `Procedural.merge`,
 -- also when the game lacks them; such a node is not flagged no_signal.
 -- A profile that uses `p` carries `game` (the adapter id); profiles of other games are skipped.
@@ -75,6 +79,7 @@ function P.load_signals(data)
             if hi > lo and (lo ~= 0 or hi ~= s.full) then a, b = s.full / (hi - lo), -lo / (hi - lo) end
             local sig = { slot = i, name = e.name, key = key, no_signal = key == nil and #fallback == 0,
                           fallback = #fallback > 0 and fallback or nil,
+                          bone = key ~= nil and raw.is_bone ~= nil and raw.is_bone(key) or nil,
                           label = #labels > 0 and table.concat(labels, " / ") or "无信号", a = a, b = b,
                           guessed = e.guessed == true, note = e.note or "" }
             if type(e.fallback_group) == "string" then
@@ -84,6 +89,10 @@ function P.load_signals(data)
                 local seen = false
                 for _, k in ipairs(g) do seen = seen or k == key end
                 if key ~= nil and not seen then g[#g + 1] = key end
+            end
+            if sig.bone then s.has_bone = true end
+            for _, k in ipairs(sig.fallback or {}) do
+                if raw.is_bone and raw.is_bone(k) then s.has_bone = true end
             end
             s.list[#s.list + 1] = sig
             s.by_name[e.name] = sig
@@ -98,12 +107,15 @@ end
 P.FALLBACK_MIX = "fallback_mix."
 
 -- a dictionary signal's value from normalised raws: the main raw through lo / hi, or the largest
--- fallback raw (times the fallback weight) when that is larger
-function P.signal_value(sig, raws)
-    local v = sig.key ~= nil and (raws[sig.key] or 0) * sig.a + sig.b or 0
-    local mix = sig.mix_key and raws[sig.mix_key] or 1
+-- fallback raw (times the fallback weight) when that is larger. sc = { game, bone } scales
+-- (default 1, 1); with game raws scaled to 0 the bones are not muted by game raws that move.
+function P.signal_value(sig, raws, sc)
+    local ms, bs = 1, 1
+    if sc then ms, bs = sc[1], sc[2] end
+    local v = sig.key ~= nil and ((raws[sig.key] or 0) * sig.a + sig.b) * (sig.bone and bs or ms) or 0
+    local mix = ms == 0 and 1 or (sig.mix_key and raws[sig.mix_key] or 1)
     for _, k in ipairs(sig.fallback or {}) do
-        local f = (raws[k] or 0) * mix
+        local f = (raws[k] or 0) * mix * bs
         if f > v then v = f end
     end
     return v
@@ -200,6 +212,18 @@ local function fmt_k(k) return (k == 1) and "" or string.format("×%g", k) end
 -- Compile one node into (fn(ctx) -> number, text, flags). Raises error(msg) on invalid input.
 -- ctx = { P = normalised params[param], A = {L={yaw,pitch}, R=...}, V = channel values[slot],
 --         fy = full yaw deg, fp = full pitch deg }
+-- a game raw (bone false) or bone raw reader, scaled by its source's share in ctx.SS
+local function source_scaled(fn, env, bone)
+    if not env.signals.has_bone then return fn end
+    local group, i = env.group, bone and 2 or 1
+    return function(ctx)
+        local S = ctx.SS
+        local sc = S and (S[group] or S.extra)
+        if not sc then return fn(ctx) end
+        return fn(ctx) * sc[i]
+    end
+end
+
 local function compile_node(node, env, depth)
     if type(node) ~= "table" then error("node must be an object") end
     if depth > 16 then error("node tree too deep") end
@@ -230,14 +254,22 @@ local function compile_node(node, env, depth)
             text = L.f(proc and "%s（自动表情）" or "%s（本游戏没有这个信号）", sig.name)
         elseif sig.fallback then
             for _, k in ipairs(P.signal_keys(sig)) do env.params[k] = true end
-            local value = P.signal_value
-            fn = function(ctx) return value(sig, ctx.P) end
+            local value, group = P.signal_value, env.group
+            if env.signals.has_bone then
+                fn = function(ctx)
+                    local S = ctx.SS
+                    return value(sig, ctx.P, S and (S[group] or S.extra))
+                end
+            else
+                fn = function(ctx) return value(sig, ctx.P) end
+            end
             text = sig.name
         else
             local p, a, b = sig.key, sig.a, sig.b
             env.params[p] = true
             if a == 1 and b == 0 then fn = function(ctx) return ctx.P[p] or 0 end
             else fn = function(ctx) return (ctx.P[p] or 0) * a + b end end
+            fn = source_scaled(fn, env, sig.bone)
             text = sig.name
         end
         if proc then
@@ -254,7 +286,7 @@ local function compile_node(node, env, depth)
         local p, err = raw.parse(node.p)
         if p == nil then error(err or ("invalid raw channel: " .. tostring(node.p))) end
         env.params[p] = true
-        fn = function(ctx) return ctx.P[p] or 0 end
+        fn = source_scaled(function(ctx) return ctx.P[p] or 0 end, env, raw.is_bone ~= nil and raw.is_bone(p))
         text = raw.label(p)
     elseif node.ref ~= nil then
         local slot = env.slot_of[node.ref]
@@ -369,7 +401,7 @@ function P.compile(resolved, edits)
                     source_text = "—", fn = nil, node = node, edited = edits[entry.name] ~= nil }
         if has_node(node) then
             local env = { signals = P.signals, slot_of = prog.slot_of, params = {}, deps = {},
-                          sig_names = prog.sig_names,
+                          sig_names = prog.sig_names, group = c.group,
                           guessed = false, eye = false, no_signal = false }
             local ok, fn, text = pcall(compile_node, node, env, 0)
             if not ok then

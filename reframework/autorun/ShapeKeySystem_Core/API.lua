@@ -61,6 +61,8 @@ local DEFAULTS = {
     -- off: the game's expression no longer reaches the shape keys (sculpt, conditions, touch and
     -- other plugins still do)
     expression_enabled = true,
+    -- with face bone signals (Wilds): the game's shape-key raws and the bone raws, each switchable
+    expression_shape_enabled = true, expression_bone_enabled = true,
     -- 表情每 N 帧读取和计算一次（主角色 / 其他角色），其余帧沿用上次的权重
     expression_interval = 1, actor_expression_interval = 1,
     -- 游戏中超过这个距离（米，0 = 不限）或在画面外的其他角色暂停表情更新，过场不受影响
@@ -85,7 +87,8 @@ local DEFAULTS = {
     -- M1: expression gains live here until per-part bindings exist (M2)
     expression = { master_gain = 1.0, gaze_gain = 1.0, smoothing = 0.0,
                    region_gains = { brow = 1.0, eye = 1.0, nose_cheek = 1.0, mouth = 1.0 },
-                   channel_gains = {} },
+                   -- bone expression strength per region, only the ones set (Expression.bone_gain)
+                   bone_gains = {}, channel_gains = {} },
     -- automatic blinking, merged into the dictionary signals (Procedural.lua); not part of a binding's tuning
     procedural = U.copy(Proc.DEFAULTS),
     eyes = { full_deg = { yaw = 25.0, pitch = 20.0 }, invert = { yaw = false, pitch = false },
@@ -199,7 +202,7 @@ state.actors = { rev = 0, list = {}, selected = "", wanted = nil, player_id = ""
 -- ---------------------------------------------------------------- internal
 local C = {
     prog = nil, resolved = nil, original_resolved = nil, edits = {}, index = {},
-    gains = {}, forced = {},
+    gains = {}, scales = {}, forced = {},
     rigs = {}, parts = {}, sig = "", cov_key = nil,
     frame = 0, scan_at = { 1 }, next_periodic = 0, preview_open = false,
     pending_zero = {}, save_at = nil,
@@ -260,6 +263,7 @@ local function save_soon() C.save_at = C.frame + 60 end
 local function gains_of(e)
     local g = { master = e.master_gain, gaze = e.gaze_gain }
     for k, v in pairs(e.region_gains or {}) do g[k] = v end
+    for k, v in pairs(e.bone_gains or {}) do g["bone." .. k] = v end
     return g
 end
 local function save_now()
@@ -424,22 +428,17 @@ local function zero_sculpt()
     pcall(Sculpt.zero_all)
 end
 
--- effective gain per slot
+-- the two expression sources: whether the game reads face bones and which sources are on
+local function source_switches()
+    return { bones = Profile.signals.has_bone == true, shape = cfg.expression_shape_enabled ~= false,
+             bone = cfg.expression_bone_enabled ~= false }
+end
+
+-- effective gain per slot, and the per-group source scales
 local function recompute_gains()
     local prog = C.prog
     if not prog then return end
-    local e = cfg.expression
-    for s, c in ipairs(prog.channels) do
-        local g = tonumber(e.channel_gains[c.name]) or 1.0
-        if c.group == "gaze" or c.is_eye then
-            local on = (c.gaze_set == nil) or cfg.eyes.sets[c.gaze_set] ~= false
-            g = g * e.gaze_gain * (on and 1 or 0)
-        else
-            local r = X.REGION_OF[c.group]
-            g = g * e.master_gain * (r and (e.region_gains[r] or 1) or 1)
-        end
-        C.gains[s] = g
-    end
+    X.channel_gains(prog, cfg.expression, cfg.eyes.sets, source_switches(), C.gains, C.scales)
 end
 
 -- ---------------------------------------------------------------- state builders
@@ -454,7 +453,7 @@ local function build_settings_state()
     local st = state.settings
     for _, k in ipairs({ "hotkey", "hotkey_combo", "hotkey_mod", "ui_scale", "language", "scene_search_always", "periodic_scan_sec",
                          "write_epsilon", "clamp", "cutscene_drive", "sculpt_max", "face_style", "ui_backend",
-                         "translate_keys", "expression_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input",
+                         "translate_keys", "expression_enabled", "expression_shape_enabled", "expression_bone_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input",
                          "npc_distance", "npc_offscreen_pause", "performance_mode" }) do st[k] = cfg[k] end
     -- 性能模式下实际生效的值（与用户设置不同的项）
     local effective = {}
@@ -548,9 +547,15 @@ local function build_expression_state()
         for _, g in ipairs(X.GROUPS) do
             if g.region == r.key then for _, s in ipairs(by_group[g.key] or {}) do slots[#slots + 1] = s end end
         end
-        regions[i] = { key = r.key, name = r.name, gain = eg.region_gains[r.key] or 1.0, channel_slots = slots }
+        regions[i] = { key = r.key, name = r.name, gain = eg.region_gains[r.key] or 1.0,
+                       bone_gain = X.bone_gain(eg, r.key), channel_slots = slots }
     end
     ex.regions = regions
+    -- which region strengths apply: shape keys (always without bones) and, while bones are read,
+    -- each source whose mapping is on
+    ex.has_bones = Profile.signals.has_bone == true
+    ex.show_shape = not ex.has_bones or cfg.expression_shape_enabled ~= false
+    ex.show_bone = ex.has_bones and cfg.expression_bone_enabled ~= false
     local groups = {}
     local known = {}
     for _, g in ipairs(X.GROUPS) do
@@ -918,6 +923,10 @@ local function apply_tuning(force)
                 if type(g[k]) == "number" then e[k] = g[k] end
             end
             if type(g.region_gains) == "table" then for k, v in pairs(g.region_gains) do e.region_gains[k] = v end end
+            if type(g.bone_gains) == "table" then
+                e.bone_gains = e.bone_gains or {}
+                for k, v in pairs(g.bone_gains) do e.bone_gains[k] = v end
+            end
             t.for_profile = g.for_profile
             if binding_profile_mismatch(g) then
                 t.mismatch = true
@@ -967,7 +976,7 @@ end
 local function current_gains()
     local e = cfg.expression
     local g = { master_gain = e.master_gain, gaze_gain = e.gaze_gain, smoothing = e.smoothing,
-                region_gains = U.copy(e.region_gains), channel_gains = U.copy(e.channel_gains or {}),
+                region_gains = U.copy(e.region_gains), bone_gains = U.copy(e.bone_gains or {}), channel_gains = U.copy(e.channel_gains or {}),
                 for_profile = C.prog and C.prog.id or nil }
     if C.tuning.mismatch then
         -- channel gains of the stored binding are kept untouched for their own profile
@@ -1617,7 +1626,7 @@ local function drive(rig, primary, index)
         local alpha = (s > 0) and (1 - min(s, 1) * 0.9) or 1
         -- 每次更新补上间隔内的平滑步数，平滑时长不随间隔变化
         if interval > 1 and alpha < 1 then alpha = 1 - (1 - alpha) ^ interval end
-        X.compute(prog, rig, P, C.gains, C.forced, cfg.clamp, alpha, cfg.eyes.full_deg.yaw, cfg.eyes.full_deg.pitch)
+        X.compute(prog, rig, P, C.gains, C.forced, cfg.clamp, alpha, cfg.eyes.full_deg.yaw, cfg.eyes.full_deg.pitch, C.scales)
     end
     -- conditional clips and other plugins change a copy of the expression weights: rig.W is also
     -- the smoothing state of the next frame and must stay the pure expression
@@ -1910,6 +1919,7 @@ local function tick()
     local o = actor_opts
     o.enabled, o.cutscene_drive, o.profile = cfg.enabled and actors_ready, cfg.cutscene_drive, cfg.profile
     o.expression_enabled, o.expression_interval = cfg.expression_enabled, eff("actor_expression_interval")
+    o.sources = source_switches()
     o.inv_full, o.clamp, o.epsilon = C.inv_full, cfg.clamp, eff("write_epsilon")
     ActorView.distance, ActorView.offscreen = cfg.npc_distance, cfg.npc_offscreen_pause
     actor_now = clock()
@@ -2150,6 +2160,7 @@ local SETTING_TYPES = {
     cutscene_drive = "boolean", sculpt_max = { 1, Sculpt.MAX_LIMIT }, face_style = "string",
     ui_backend = "string", translate_keys = "boolean",
     expression_enabled = "boolean", hold_face_bones = "boolean",
+    expression_shape_enabled = "boolean", expression_bone_enabled = "boolean",
     expression_interval = { 1, 4 }, actor_expression_interval = { 1, 4 },
     npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", performance_mode = "boolean",
     font_scale = { 0.8, 1.6 }, block_input = "boolean",
@@ -2177,6 +2188,9 @@ function cmds.set_setting(a)
     if a.key == "hold_face_bones" and not v then FaceHold.release(); FaceHold.status = "" end
     if a.key == "translate_keys" or a.key == "language" then
         build_sculpt_state(); build_expression_state()   -- the expression build refreshes a preview too
+    end
+    if a.key == "expression_shape_enabled" or a.key == "expression_bone_enabled" then
+        recompute_gains(); build_expression_state()
     end
     build_settings_state(); save_soon()
     return true
@@ -2257,6 +2271,16 @@ function cmds.set_region_gain(a)
     if not v then return false, "E_BAD_ARGS", "value must be a number" end
     if cfg.expression.region_gains[a.region] == nil then return false, "E_NOT_FOUND", "unknown region" end
     cfg.expression.region_gains[a.region] = v
+    recompute_gains(); build_expression_state(); tuning_changed()
+    return true
+end
+
+function cmds.set_bone_gain(a)
+    local v = num(a.value, 0, 2)
+    if not v then return false, "E_BAD_ARGS", "value must be a number" end
+    if X.BONE_GAIN_DEFAULT[a.region] == nil then return false, "E_NOT_FOUND", "unknown region" end
+    cfg.expression.bone_gains = cfg.expression.bone_gains or {}
+    cfg.expression.bone_gains[a.region] = v
     recompute_gains(); build_expression_state(); tuning_changed()
     return true
 end
@@ -2461,7 +2485,7 @@ function cmds.calibrate_eye_neutral()
     local rig = C.rigs[1]
     if not rig then return false, "E_NOT_FOUND", "no driven rig" end
     -- 关闭表情时不读取眼球角度，`rig.angles` 停在关闭前的值。
-    if cfg.expression_enabled == false then return false, "E_BAD_ARGS", "请先开启表情驱动" end
+    if cfg.expression_enabled == false then return false, "E_BAD_ARGS", "请先打开表情总开关" end
     local e = cfg.eyes
     local iy, ip = e.invert.yaw and -1 or 1, e.invert.pitch and -1 or 1
     for _, s in ipairs({ "L", "R" }) do

@@ -80,6 +80,10 @@ local function tuning(prog, binding, options)
         if type(g[k]) == "number" then e[k] = g[k] end
     end
     for k, v in pairs(g.region_gains or {}) do e.region_gains[k] = v end
+    if type(g.bone_gains) == "table" then
+        e.bone_gains = e.bone_gains or {}
+        for k, v in pairs(g.bone_gains) do e.bone_gains[k] = v end
+    end
     e.channel_gains = g.for_profile and g.for_profile ~= prog.id and {} or U.copy(g.channel_gains or e.channel_gains or {})
     for k, values in pairs(data.eyes or {}) do
         if type(eyes[k]) == "table" and type(values) == "table" then
@@ -90,18 +94,9 @@ local function tuning(prog, binding, options)
             end
         end
     end
-    local gains = {}
-    for slot, c in ipairs(prog.channels) do
-        local gain = tonumber(e.channel_gains[c.name]) or 1
-        if c.group == "gaze" or c.is_eye then
-            gain = gain * e.gaze_gain * ((not c.gaze_set or eyes.sets[c.gaze_set] ~= false) and 1 or 0)
-        else
-            local region = X.REGION_OF[c.group]
-            gain = gain * e.master_gain * (region and e.region_gains[region] or 1)
-        end
-        gains[slot] = gain
-    end
-    return e, eyes, gains
+    local gains, scales = {}, {}
+    X.channel_gains(prog, e, eyes.sets, options.sources or {}, gains, scales)
+    return e, eyes, gains, scales
 end
 
 local function preset_values(preset, part, values)
@@ -210,15 +205,15 @@ local function build(raw, options, old)
     local _, program, index = program_of(id)
     local t1 = Perf.clock()
     Perf.record("actor_binding", t1 - t0)
-    local e, eyes, gains = tuning(program, binding, options)
+    local e, eyes, gains, scales = tuning(program, binding, options)
     local token = raw.psig .. U.signature({profile = id, binding = binding and binding.data,
-        bindings = bindings, expression = e, eyes = eyes, sel = sel}) .. tostring(Profile.registry) .. tostring(Presets.sculpt_list)
+        bindings = bindings, expression = e, eyes = eyes, sel = sel, sources = options.sources}) .. tostring(Profile.registry) .. tostring(Presets.sculpt_list)
     local t2 = Perf.clock()
     Perf.record("actor_token", t2 - t1)
     if old and old.token == token then return old end
     raw.token, raw.prog, raw.binding, raw.bindings = token, program, binding, bindings
     raw.warnings = warnings
-    raw.expression, raw.eye_settings, raw.gains = e, eyes, gains
+    raw.expression, raw.eye_settings, raw.gains, raw.scales = e, eyes, gains, scales
     raw.P, raw.W, raw.V, raw.forced = {}, {}, {}, {}
     raw.index, raw.driven = index, {}
     raw.actor = actor
@@ -415,7 +410,7 @@ local function drive(rig, options, index, in_cutscene)
             local alpha = smoothing > 0 and 1 - math.min(smoothing, 1) * 0.9 or 1
             if interval > 1 and alpha < 1 then alpha = 1 - (1 - alpha) ^ interval end
             X.compute(rig.prog, rig, rig.P, rig.gains, rig.forced, options.clamp, alpha,
-                rig.eye_settings.full_deg.yaw, rig.eye_settings.full_deg.pitch)
+                rig.eye_settings.full_deg.yaw, rig.eye_settings.full_deg.pitch, rig.scales)
         end
     else
         rig.O = rig.O or {}

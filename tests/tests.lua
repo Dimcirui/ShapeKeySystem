@@ -50,6 +50,31 @@ SKS.call("set_channel_gain", { name = "jawOpen", value = 1.5 })
 ticks(1)
 check(math.abs(live.weight[s_jaw] - 0.75) < 1e-6, "channel gain 1.5 -> 0.75")
 SKS.call("set_channel_gain", { name = "jawOpen", value = 1 })
+-- Wilds reads face bones: each region has a bone expression strength next to its shape-key one,
+-- and the two sources switch apart (this face has no calibrated bones, so only fcParam shows)
+local ex_mouth = function()
+    for _, r in ipairs(st.expression.regions) do if r.key == "mouth" then return r end end
+end
+check(st.expression.has_bones and st.expression.show_shape and st.expression.show_bone and ex_mouth().bone_gain == 1,
+    "Wilds: regions show a shape-key and a bone strength, bone strength defaults to 1")
+check(SKS.call("set_bone_gain", { region = "mouth", value = 0.4 }) and ex_mouth().bone_gain == 0.4
+    and st.expression.regions[1].bone_gain == 1, "set_bone_gain sets one region")
+check(not SKS.call("set_bone_gain", { region = "nope", value = 1 }), "set_bone_gain: unknown region refused")
+SKS.call("set_region_gain", { region = "mouth", value = 0.5 })
+ticks(1)
+check(math.abs(live.weight[s_jaw] - 0.25) < 1e-6, "shape-key strength still scales fcParam with a lower bone strength")
+SKS.call("set_region_gain", { region = "mouth", value = 1 })
+SKS.call("set_setting", { key = "expression_shape_enabled", value = false })
+ticks(1)
+check(live.weight[s_jaw] == 0 and not st.expression.show_shape and st.expression.show_bone,
+    "shape-key mapping off: fcParam no longer drives the jaw, only the bone strength shows")
+SKS.call("set_setting", { key = "expression_shape_enabled", value = true })
+SKS.call("set_setting", { key = "expression_bone_enabled", value = false })
+ticks(1)
+check(math.abs(live.weight[s_jaw] - 0.5) < 1e-6 and st.expression.show_shape and not st.expression.show_bone,
+    "bone mapping off: only the shape-key strength shows, fcParam unchanged")
+SKS.call("set_setting", { key = "expression_bone_enabled", value = true })
+SKS.call("set_bone_gain", { region = "mouth", value = 1 })
 SKS.call("set_gaze_gain", { value = 0 })
 ticks(1)
 check(live.weight[s_look] == 0, "gaze gain 0 -> LookInLeft 0")

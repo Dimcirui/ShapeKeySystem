@@ -168,9 +168,10 @@ local function draw_face(ctx, x, y, w)
     return h
 end
 
-local function big_slider(ctx, id, label, x, y, w, value, lo, hi)
-    D.text_mid(label, x, y, 30, C.text, W.body(), 92)
-    local ch, v = W.slider(id, x + 100, y, w - 100, 30, value, lo, hi, { step = 0.01, fmt = "%.2f", value_w = 48 })
+local function big_slider(ctx, id, label, x, y, w, value, lo, hi, label_w)
+    label_w = label_w or 92
+    D.text_mid(label, x, y, 30, C.text, W.body(), label_w)
+    local ch, v = W.slider(id, x + label_w + 8, y, w - label_w - 8, 30, value, lo, hi, { step = 0.01, fmt = "%.2f", value_w = 48 })
     return ch, v
 end
 
@@ -203,7 +204,15 @@ local function draw_controls(ctx, x, y, w)
     -- selected region
     local key = ctx.state.zone
     local i, r = region_index(ex, key)
-    local card_h = 86
+    -- one strength per source whose mapping is on; a game without bones has one plain strength
+    local sliders = {}
+    if ex.show_shape ~= false then
+        sliders[#sliders + 1] = { id = "rg_", label = ex.has_bones and "形态键强度" or "强度", field = "gain", cmd = "set_region_gain" }
+    end
+    if ex.show_bone then
+        sliders[#sliders + 1] = { id = "rb_", label = "骨骼表情强度", field = "bone_gain", cmd = "set_bone_gain" }
+    end
+    local card_h = 52 + max(1, #sliders) * 34
     W.panel_box(x, cy, w, card_h, true)
     if r then
         local tw = W.h2(r.name, x + 14, cy + 12)
@@ -215,8 +224,11 @@ local function draw_controls(ctx, x, y, w)
                 ctx.state.tab = "mapping"
             end
         end
-        local c2, v = big_slider(ctx, "rg_" .. key, "强度", x + 14, cy + 44, w - 28, r.gain, 0, 2)
-        if c2 then call("set_region_gain", { region = key, value = v }) end
+        local lw = ex.has_bones and 120 or nil
+        for k, sl in ipairs(sliders) do
+            local c2, v = big_slider(ctx, sl.id .. key, sl.label, x + 14, cy + 44 + (k - 1) * 34, w - 28, r[sl.field] or 1, 0, 2, lw)
+            if c2 then call(sl.cmd, { region = key, value = v }) end
+        end
     else
         D.text("当前表情配置没有这个部位。", x + 14, cy + 14, C.muted, W.body())
     end
@@ -224,27 +236,41 @@ local function draw_controls(ctx, x, y, w)
 
     -- overall
     local se = st.settings
-    W.panel_box(x, cy, w, 140, true)
+    -- switches: the master switch and, when the game reads face bones, its two sources; holding
+    -- the face bones on its own line
+    local hold_row = se.hold_available and 34 or 0
+    W.panel_box(x, cy, w, 140 + hold_row, true)
     W.h2("整体", x + 14, cy + 10)
     local tx = x + 14
-    local c5, v5, w5 = W.toggle("表情驱动", tx, cy + 38, se.expression_enabled ~= false)
+    local c5, v5, w5 = W.toggle("表情总开关", tx, cy + 38, se.expression_enabled ~= false)
     if c5 then call("set_setting", { key = "expression_enabled", value = v5 }) end
     W.tooltip("关闭后游戏表情不再驱动形态键；捏脸、条件规则和面部互动照常生效", tx, cy + 38, w5, 28)
-    if se.hold_available then
+    if ex.has_bones then
         tx = tx + w5 + 24
-        local c6, v6, w6 = W.toggle("禁用骨骼表情", tx, cy + 38, se.hold_face_bones == true)
+        local c7, v7, w7 = W.toggle("形态键映射", tx, cy + 38, se.expression_shape_enabled ~= false)
+        if c7 then call("set_setting", { key = "expression_shape_enabled", value = v7 }) end
+        W.tooltip("由游戏的表情参数驱动形态键", tx, cy + 38, w7, 28)
+        tx = tx + w7 + 24
+        local c8, v8, w8 = W.toggle("骨骼表情映射", tx, cy + 38, se.expression_bone_enabled ~= false)
+        if c8 then call("set_setting", { key = "expression_bone_enabled", value = v8 }) end
+        W.tooltip("由游戏的面部骨骼动作驱动形态键", tx, cy + 38, w8, 28)
+    end
+    if se.hold_available then
+        tx = x + 14
+        local hy = cy + 38 + hold_row
+        local c6, v6, w6 = W.toggle("禁用骨骼表情", tx, hy, se.hold_face_bones == true)
         if c6 then call("set_setting", { key = "hold_face_bones", value = v6 }) end
-        W.tooltip("禁用骨骼驱动的表情，只用形态键控制", tx, cy + 38, w6, 28)
+        W.tooltip("禁用骨骼驱动的表情，只用形态键控制", tx, hy, w6, 28)
         if se.hold_face_bones and (se.hold_status or "") ~= "" then
             tx = tx + w6 + 12
-            D.text_mid(se.hold_status, tx, cy + 38, 28, C.muted, W.small(), x + w - 14 - tx)
+            D.text_mid(se.hold_status, tx, hy, 28, C.muted, W.small(), x + w - 14 - tx)
         end
     end
-    local c3, v3 = big_slider(ctx, "master", "表情强度", x + 14, cy + 70, w - 28, ex.master_gain or 1, 0, 2)
+    local c3, v3 = big_slider(ctx, "master", "表情强度", x + 14, cy + 70 + hold_row, w - 28, ex.master_gain or 1, 0, 2)
     if c3 then call("set_master_gain", { value = v3 }) end
-    local c4, v4 = big_slider(ctx, "gaze", "视线强度", x + 14, cy + 102, w - 28, ex.gaze_gain or 1, 0, 2)
+    local c4, v4 = big_slider(ctx, "gaze", "视线强度", x + 14, cy + 102 + hold_row, w - 28, ex.gaze_gain or 1, 0, 2)
     if c4 then call("set_gaze_gain", { value = v4 }) end
-    cy = cy + 152
+    cy = cy + 152 + hold_row
 
     -- zone pills
     local pw = (w - 8) / 2

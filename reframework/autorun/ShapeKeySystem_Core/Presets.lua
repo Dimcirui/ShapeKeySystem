@@ -114,6 +114,7 @@ function P.validate_binding(d)
         end
         if g.for_profile ~= nil and type(g.for_profile) ~= "string" then return false, "gains.for_profile must be a string" end
         local ok, msg = check_values(g.region_gains, "gains.region_gains"); if not ok then return false, msg end
+        ok, msg = check_values(g.bone_gains, "gains.bone_gains"); if not ok then return false, msg end
         ok, msg = check_values(g.channel_gains, "gains.channel_gains"); if not ok then return false, msg end
     end
     local e = d.eyes

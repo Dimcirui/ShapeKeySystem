@@ -441,6 +441,8 @@ A.raw = {
     label = function(n)
         return BoneReads.label(bone_sigs, n) or string.format("fcParam_%03d", n)
     end,
+    -- bone.<name> keys are face bone readings (Profile has_bone)
+    is_bone = function(n) return n >= BoneReads.BASE end,
 }
 
 local M_LPOS

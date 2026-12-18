@@ -603,14 +603,12 @@
       "name": "cheekSquint.L",
       "raw": 109,
       "fallback_group": "mouthCorner.L",
-      "fallback": "bone.cheekRaise.L",
       "note": "L_ZEC；角色左侧：颧大肌（笑容）与闭眼组合修正"
     },
     {
       "name": "cheekSquint.R",
       "raw": 110,
       "fallback_group": "mouthCorner.R",
-      "fallback": "bone.cheekRaise.R",
       "note": "R_ZEC；角色右侧：颧大肌（笑容）与闭眼组合修正"
     },
     {
