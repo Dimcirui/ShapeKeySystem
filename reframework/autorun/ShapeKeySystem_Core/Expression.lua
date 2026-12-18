@@ -24,6 +24,56 @@ X.GROUPS = {
 X.REGION_OF = {}
 for _, g in ipairs(X.GROUPS) do X.REGION_OF[g.key] = g.region end
 
+-- bone expression strength of a region the player has not set (tuning.bone_gains holds only
+-- the ones set, so a changed default reaches everyone)
+X.BONE_GAIN_DEFAULT = { brow = 1.0, eye = 1.0, nose_cheek = 1.0, mouth = 1.0 }
+
+function X.bone_gain(e, region)
+    local g = e.bone_gains and tonumber(e.bone_gains[region])
+    return g or X.BONE_GAIN_DEFAULT[region] or 1.0
+end
+
+-- Strength of the two sources behind each channel group: game shape-key raws and face bone raws
+-- (Profile `has_bone`). sw = { bones = the dictionary has bone raws, shape = false / bone = false
+-- switch a source off }. Without bones, out[group] is the region strength and nothing is scaled.
+-- With bones, out[group] = the larger of the two strengths and scales[group] = { game, bone }
+-- shares of it, so in a linear profile game raws come out at the shape-key strength and bones at
+-- the bone strength. Groups outside a region (gaze, extension) use strength 1 per source.
+function X.source_gains(e, sw, out, scales)
+    for _, g in ipairs(X.GROUPS) do
+        local r = g.region
+        local shape = r and (e.region_gains[r] or 1) or 1
+        local sc = scales[g.key] or {}
+        scales[g.key] = sc
+        if not sw.bones then
+            out[g.key], sc[1], sc[2] = shape, 1, 1
+        else
+            if sw.shape == false then shape = 0 end
+            local bone = sw.bone == false and 0 or (r and X.bone_gain(e, r) or 1)
+            local top = shape > bone and shape or bone
+            out[g.key] = top
+            sc[1], sc[2] = top > 0 and shape / top or 0, top > 0 and bone / top or 0
+        end
+    end
+end
+
+-- gains[slot] = channel × region (or gaze) × master; scales as in source_gains. sets = eye look
+-- sets switched on (eyes.sets).
+local group_out = {}
+function X.channel_gains(prog, e, sets, sw, gains, scales)
+    X.source_gains(e, sw, group_out, scales)
+    for s, c in ipairs(prog.channels) do
+        local g = tonumber(e.channel_gains[c.name]) or 1.0
+        if c.group == "gaze" or c.is_eye then
+            local on = (c.gaze_set == nil) or sets[c.gaze_set] ~= false
+            g = g * e.gaze_gain * (on and 1 or 0)
+        else
+            g = g * e.master_gain * (group_out[c.group] or 1)
+        end
+        gains[s] = g
+    end
+end
+
 local M_LROT = W.M_LROT
 local deg, atan, asin = math.deg, math.atan, math.asin
 
@@ -123,10 +173,11 @@ end
 --   gains[slot] = effective multiplier (channel × region/gaze × master; 0 disables)
 --   forced[slot] = true -> 1.0
 --   alpha = smoothing blend factor (1 = no smoothing)
-local ctx = { P = nil, A = nil, V = nil, fy = 25, fp = 20 }
-function X.compute(prog, rig, P, gains, forced, clamp, alpha, fy, fp)
+--   scales = per-group source scales (source_gains), nil = none
+local ctx = { P = nil, A = nil, V = nil, fy = 25, fp = 20, SS = nil }
+function X.compute(prog, rig, P, gains, forced, clamp, alpha, fy, fp, scales)
     local V, Wt = rig.V, rig.W
-    ctx.P, ctx.A, ctx.V, ctx.fy, ctx.fp = P, rig.angles, V, fy, fp
+    ctx.P, ctx.A, ctx.V, ctx.fy, ctx.fp, ctx.SS = P, rig.angles, V, fy, fp, scales
     local chans = prog.channels
     local order = prog.order
     for i = 1, #order do

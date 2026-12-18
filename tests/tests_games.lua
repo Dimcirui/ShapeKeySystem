@@ -291,9 +291,10 @@ for _, A in ipairs(Games.list) do
             end
         end
         local g = sig.groups
-        check(n == 25 and #lost == 0 and #g.jaw == 4 and #g["eye.L"] == 5 and #g["mouthCorner.R"] == 6
+        -- cheekSquint (ZEC: smile and closed eye) has no bone: a cheek lift alone is not a closed eye
+        check(n == 23 and #lost == 0 and not sig.by_name["cheekSquint.L"].fallback and #g.jaw == 4 and #g["eye.L"] == 5 and #g["mouthCorner.R"] == 6
             and not g.mouth and sig.by_name["blink.R"].mix_key == Profile.FALLBACK_MIX .. "eye.R",
-            "mhwilds: 25 fcParam signals fall back to one bone signal each, by eye, brow, mouth corner, jaw and lower lip ("
+            "mhwilds: 23 fcParam signals fall back to one bone signal each, by eye, brow, mouth corner, jaw and lower lip ("
             .. n .. ") " .. table.concat(lost, ", "))
     end
     if A.id == "onimusha_wots" then
@@ -402,9 +403,42 @@ do
     fc[52] = 0
     j = run(0.3)
     check(near(j, 0), "wilds bone fallback: the jaw bones stay muted while the region was just moving")
+    -- each source has its own scale; with game raws scaled to 0 moving fcParam no longer mutes bones
+    fc[52], fc[33] = 0, 0
+    j = run(1)
+    check(near(Profile.signal_value(jaw, P, { 1, 0.5 }), 0.5) and near(Profile.signal_value(jaw, P, { 1, 0 }), 0),
+        "wilds bone fallback: the bone scale scales the bone reading")
+    fc[52] = 0.004
+    run(0.05)
+    check(near(Profile.signal_value(jaw, P), 0.4) and near(Profile.signal_value(jaw, P, { 0, 1 }), 1)
+        and near(Profile.signal_value(jaw, P, { 0.5, 1 }), 0.2),
+        "wilds bone fallback: game raws scaled to 0 let the bones through while fcParam moves")
+    fc[52] = 0
     os.clock = clock
     Profile.adapter = keep_adapter
     Profile.load_signals()
+end
+
+-- Expression source strengths: a shape-key and a bone strength per region when the game reads bones
+do
+    local X = require("ShapeKeySystem_Core.Expression")
+    local e = { region_gains = { brow = 1, eye = 0.5, nose_cheek = 1, mouth = 1.5 }, bone_gains = { eye = 1.2 } }
+    local out, sc = {}, {}
+    X.source_gains(e, { bones = false }, out, sc)
+    check(out.eye == 0.5 and out.jaw == 1.5 and out.extra == 1 and sc.eye[1] == 1 and sc.eye[2] == 1,
+        "source gains without bones: the region strength, nothing scaled")
+    X.source_gains(e, { bones = true }, out, sc)
+    local near = function(a, b) return math.abs(a - b) < 1e-9 end
+    check(out.eye == 1.2 and near(sc.eye[1], 0.5 / 1.2) and sc.eye[2] == 1 and out.mouth == 1.5
+        and sc.mouth[1] == 1 and near(sc.mouth[2], 1 / 1.5) and sc.brow[1] == 1 and sc.brow[2] == 1,
+        "source gains with bones: the larger strength out, each source its share; unset bone strength uses the default")
+    X.source_gains(e, { bones = true, shape = false }, out, sc)
+    check(out.eye == 1.2 and sc.eye[1] == 0 and sc.eye[2] == 1 and sc.extra[1] == 0,
+        "source gains: shape-key mapping off scales every game raw to 0")
+    X.source_gains(e, { bones = true, bone = false }, out, sc)
+    check(out.eye == 0.5 and sc.eye[1] == 1 and sc.eye[2] == 0, "source gains: bone mapping off scales every bone raw to 0")
+    X.source_gains(e, { bones = true, shape = false, bone = false }, out, sc)
+    check(out.eye == 0 and sc.eye[1] == 0 and sc.eye[2] == 0, "source gains: both off leave nothing")
 end
 
 -- Wilds bone signals: named dictionary signals read from face joints (BoneReads)

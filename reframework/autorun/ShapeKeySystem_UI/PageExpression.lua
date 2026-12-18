@@ -137,17 +137,34 @@ local function top_bars(ctx, x, y, w)
     cy = cy + 52
     if pv then return cy - y end
 
-    -- region strengths, two per row
-    W.panel_box(x, cy, w, 12 + math.ceil(#(ex.regions or {}) / 2) * 34)
-    local cw = (w - 30) / 2
-    for i, r in ipairs(ex.regions or {}) do
-        local rx = x + 10 + ((i - 1) % 2) * (cw + 10)
-        local ry = cy + 8 + math.floor((i - 1) / 2) * 34
-        D.text_mid(L.f("%s 强度", L.tr(r.name)), rx, ry, 28, C.text, W.small(), 80)
-        local c3, v3 = W.slider("region:" .. r.key, rx + 84, ry, cw - 84, 28, r.gain, 0, 2, { step = 0.01, fmt = "%.2f" })
-        if c3 then call("set_region_gain", { region = r.key, value = v3 }) end
+    -- region strengths: one per source whose mapping is on (a game without bones has one plain
+    -- strength), laid out two per row; with both sources a region fills a row
+    local regions = ex.regions or {}
+    local items = {}
+    for _, r in ipairs(regions) do
+        if ex.show_shape ~= false then
+            items[#items + 1] = { id = "region:" .. r.key, value = r.gain, cmd = "set_region_gain", region = r.key,
+                                  label = L.f(ex.has_bones and "%s 形态键强度" or "%s 强度", L.tr(r.name)) }
+        end
+        if ex.show_bone then
+            items[#items + 1] = { id = "bone:" .. r.key, value = r.bone_gain or 1, cmd = "set_bone_gain", region = r.key,
+                                  label = L.f("%s 骨骼表情强度", L.tr(r.name)) }
+        end
     end
-    cy = cy + 20 + math.ceil(#(ex.regions or {}) / 2) * 34
+    local rows = math.ceil(#items / 2)
+    if rows > 0 then
+        W.panel_box(x, cy, w, 12 + rows * 34)
+        local cw = (w - 30) / 2
+        local lw = ex.has_bones and 120 or 80
+        for i, it in ipairs(items) do
+            local rx = x + 10 + ((i - 1) % 2) * (cw + 10)
+            local ry = cy + 8 + math.floor((i - 1) / 2) * 34
+            D.text_mid(it.label, rx, ry, 28, C.text, W.small(), lw)
+            local c3, v3 = W.slider(it.id, rx + lw + 4, ry, cw - lw - 4, 28, it.value, 0, 2, { step = 0.01, fmt = "%.2f" })
+            if c3 then call(it.cmd, { region = it.region, value = v3 }) end
+        end
+        cy = cy + 20 + rows * 34
+    end
     return cy - y
 end
 

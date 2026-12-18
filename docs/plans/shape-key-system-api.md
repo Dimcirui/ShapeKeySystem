@@ -115,7 +115,7 @@ SKS.set_ui_open(b)   -- 告诉后端面板是否打开（影响第 1 节第 5 �
 
 `Signal`：`{ slot = 3, name = "smile.L", label = "fcParam_033", no_signal = false, guessed = false, note = "颧大肌" }`。
 `label` 是适配器给出的原始通道名；`no_signal` 为 true 时本游戏没有这个信号，实时值恒为 0。实时值在 `live.signal[slot]`，
-已按信号自己的 `lo` / `hi` 归一化。字典项可以带 `fallback`（一个或一组原始通道，不经 `lo` / `hi`），信号取主通道和这些通道里最大的值（兜底通道先乘所在 `fallback_group` 的兜底权重 `P["fallback_mix.<组>"]`，由适配器写入，0–1，没写时为 1；带兜底的信号同时绑定本组所有主通道），`label` 用 ` / ` 连起各通道名；只有 `fallback` 的项也算有信号。鬼武者的 25 个 bsControl 信号各带一个同类动作的面部骨骼信号（`builtin/onimusha_wots/face.json`），bsControl 不动时（比如说话时的自动嘴型只动骨骼）由骨骼接管：按区域分组（眼、眉、整个嘴部，嘴部包括没有兜底的嘴部通道），组内任一 bsControl 通道超过 0.02 时该组兜底权重立即归 0，组内通道全部静止 0.5 秒后在 0.25 秒内升回 1；没有 bsControl 的头部恒为 1。荒野的 25 个 fcParam 信号同样各带一个骨骼信号（`builtin/mhwilds/face.json`，动作表情和吼叫时 fcParam 可能全为 0，只有面部骨骼在动），规则相同，但区域分得更细：左眼、右眼、左眉、右眉、左嘴角、右嘴角、下巴、下唇，眼部区域还包括向下、向上看的通道（视线会带动眼睑），下巴区域还包括咬牙和下巴下移通道。原版常用骨骼张嘴、fcParam 只微调嘴角，整个嘴部同组时嘴角一动张嘴的骨骼读数就被关掉。骨骼信号按自己的行程标定，幅度比 bsControl 大，所以有 bsControl 表情时不能参与比较。`p` 节点的显示名用 `SKS.raw_label(v)` 取得。
+已按信号自己的 `lo` / `hi` 归一化。字典项可以带 `fallback`（一个或一组原始通道，不经 `lo` / `hi`），信号取主通道和这些通道里最大的值（兜底通道先乘所在 `fallback_group` 的兜底权重 `P["fallback_mix.<组>"]`，由适配器写入，0–1，没写时为 1；带兜底的信号同时绑定本组所有主通道），`label` 用 ` / ` 连起各通道名；只有 `fallback` 的项也算有信号。鬼武者的 25 个 bsControl 信号各带一个同类动作的面部骨骼信号（`builtin/onimusha_wots/face.json`），bsControl 不动时（比如说话时的自动嘴型只动骨骼）由骨骼接管：按区域分组（眼、眉、整个嘴部，嘴部包括没有兜底的嘴部通道），组内任一 bsControl 通道超过 0.02 时该组兜底权重立即归 0，组内通道全部静止 0.5 秒后在 0.25 秒内升回 1；没有 bsControl 的头部恒为 1。荒野的 23 个 fcParam 信号同样各带一个骨骼信号（`builtin/mhwilds/face.json`，动作表情和吼叫时 fcParam 可能全为 0，只有面部骨骼在动），规则相同，但区域分得更细：左眼、右眼、左眉、右眉、左嘴角、右嘴角、下巴、下唇，眼部区域还包括向下、向上看的通道（视线会带动眼睑），下巴区域还包括咬牙和下巴下移通道。`cheekSquint`（ZEC，笑容与闭眼的组合修正）不带骨骼：脸颊上提只说明在笑，不说明闭眼，终末地等模型的这个键是笑眼闭合。原版常用骨骼张嘴、fcParam 只微调嘴角，整个嘴部同组时嘴角一动张嘴的骨骼读数就被关掉。骨骼信号按自己的行程标定，幅度比 bsControl 大，所以有 bsControl 表情时不能参与比较。`p` 节点的显示名用 `SKS.raw_label(v)` 取得。
 
 ### 3.6 `state.sculpt`
 | 字段 | 类型 | 说明 |
@@ -170,7 +170,7 @@ SKS.set_ui_open(b)   -- 告诉后端面板是否打开（影响第 1 节第 5 �
 
 `scene_search_available` 由适配器的 `scene_search` 提供；适配器设为 `false` 时，两个面板均隐藏全场景搜索开关。该字段属于运行能力，不写入设置文件。
 
-`hotkey`、`hotkey_combo`（bool，默认 false：开启后需同时按住 `hotkey_mod`）、`hotkey_mod`（`Ctrl` / `Shift` / `Alt`，默认 `Ctrl`）、`ui_scale`、`font_scale`（0.8–1.6，默认 1：只放大文字，不改布局；ImGui 后端需要支持动态字号的 REFramework）、`block_input`（bool，默认 true：面板打开时屏蔽游戏操控；关闭后游戏照常操控）、`language`（`zh` / `en`，默认 `zh`：界面语言，见「界面语言」一节）、`scene_search_always`（bool，默认 true：每次扫描都搜索整个场景）、`periodic_scan_sec`（0–120 秒，默认 5，0 = 不定期重扫）、`write_epsilon`、`translate_keys`（bool，默认 false：形态键显示中文译名，只在 `language = "zh"` 时生效）、`ui_backend`（`auto` / `d2d` / `imgui`：面板绘制方式，`auto` = 装了 d2d 就用 d2d，否则 ImGui；想要的后端不存在时自动用另一个）、`window = {x, y, w, h}`、`expression_enabled`（bool，默认 true：关闭后不再读取游戏表情、不计算表情配置，游戏表情不再写入形态键，捏脸、条件规则、面部互动和其他插件的值照常写入；此时 `calibrate_eye_neutral` 返回 `E_BAD_ARGS`）、`expression_interval` / `actor_expression_interval`（1–4 的整数，默认 1：主角色 / 其他角色每 N 帧读取并计算一次表情，其余帧沿用上次的权重；多个角色错开帧更新，平滑时长不随间隔变化，权重被清空或播放跳转后立即更新）、`hold_face_bones`（bool，默认 false：禁用骨骼驱动的表情，只用形态键控制，见 3.8a）、`npc_distance`（0–200 米，默认 20，0 = 不限：游戏中离玩家更远的其他角色暂停表情更新，保留最后一帧的权重，捏脸和驱动器照常写入；过场和菜单不受影响）、`npc_offscreen_pause`（bool，默认 true：游戏中头部在画面外的其他角色同样暂停）、`performance_mode`（bool，默认 false：`periodic_scan_sec`、`scene_search_always`、`write_epsilon`、`actor_expression_interval` 改用 30 秒 / 关 / 0.003 / 2 和用户设置中更省的一个，用户设置本身不变；定期重扫为 0 时保持 0。`settings.effective` 列出与用户设置不同的生效值）。修改后立即持久化。
+`hotkey`、`hotkey_combo`（bool，默认 false：开启后需同时按住 `hotkey_mod`）、`hotkey_mod`（`Ctrl` / `Shift` / `Alt`，默认 `Ctrl`）、`ui_scale`、`font_scale`（0.8–1.6，默认 1：只放大文字，不改布局；ImGui 后端需要支持动态字号的 REFramework）、`block_input`（bool，默认 true：面板打开时屏蔽游戏操控；关闭后游戏照常操控）、`language`（`zh` / `en`，默认 `zh`：界面语言，见「界面语言」一节）、`scene_search_always`（bool，默认 true：每次扫描都搜索整个场景）、`periodic_scan_sec`（0–120 秒，默认 5，0 = 不定期重扫）、`write_epsilon`、`translate_keys`（bool，默认 false：形态键显示中文译名，只在 `language = "zh"` 时生效）、`ui_backend`（`auto` / `d2d` / `imgui`：面板绘制方式，`auto` = 装了 d2d 就用 d2d，否则 ImGui；想要的后端不存在时自动用另一个）、`window = {x, y, w, h}`、`expression_enabled`（bool，默认 true：关闭后不再读取游戏表情、不计算表情配置，游戏表情不再写入形态键，捏脸、条件规则、面部互动和其他插件的值照常写入；此时 `calibrate_eye_neutral` 返回 `E_BAD_ARGS`）、`expression_interval` / `actor_expression_interval`（1–4 的整数，默认 1：主角色 / 其他角色每 N 帧读取并计算一次表情，其余帧沿用上次的权重；多个角色错开帧更新，平滑时长不随间隔变化，权重被清空或播放跳转后立即更新）、`hold_face_bones`（bool，默认 false：禁用骨骼驱动的表情，只用形态键控制，见 3.8a）、`expression_shape_enabled` / `expression_bone_enabled`（bool，默认 true：读得到面部骨骼的游戏（字典里有适配器 `raw.is_bone` 认定的原始通道，`state.expression.has_bones`）里，分别开关游戏表情参数和面部骨骼两种来源；部位强度按开着的来源显示：`state.expression.show_shape` / `show_bone`，没有面部骨骼的游戏只有一条强度）、`npc_distance`（0–200 米，默认 20，0 = 不限：游戏中离玩家更远的其他角色暂停表情更新，保留最后一帧的权重，捏脸和驱动器照常写入；过场和菜单不受影响）、`npc_offscreen_pause`（bool，默认 true：游戏中头部在画面外的其他角色同样暂停）、`performance_mode`（bool，默认 false：`periodic_scan_sec`、`scene_search_always`、`write_epsilon`、`actor_expression_interval` 改用 30 秒 / 关 / 0.003 / 2 和用户设置中更省的一个，用户设置本身不变；定期重扫为 0 时保持 0。`settings.effective` 列出与用户设置不同的生效值）。修改后立即持久化。
 
 `hold_available` 表示当前适配器提供 `expression_joints` 与 `face_layers`；`hold_status` 是禁用骨骼表情的当前状态文字。二者属于运行能力，不写入设置文件。
 
@@ -226,7 +226,8 @@ SKS.set_ui_open(b)   -- 告诉后端面板是否打开（影响第 1 节第 5 �
 | `preview_profile` | `{id?}` | 只读浏览一个未生效的配置：编译后和当前装备的网格通道名匹配，结果放在 `state.expression.preview = {id, name, source, channels, groups, present, total}`；不传 id、或 id 就是当前配置时清除。换装重扫后自动重建，`set_profile` 切到它时自动清除。表情详情页下拉选中即调用 | `E_NOT_FOUND` |
 | `set_master_gain` | `{value}` | 0~2 | 父预设 `gains` |
 | `set_gaze_gain` | `{value}` | 0~2 | 同上 |
-| `set_region_gain` | `{region, value}` | 0~2 | 同上 |
+| `set_region_gain` | `{region, value}` | 0~2；读得到面部骨骼的游戏里是形态键强度 | 同上 |
+| `set_bone_gain` | `{region, value}` | 0~2：部位的骨骼表情强度，只在读得到面部骨骼的游戏里生效。没设过的部位用 `Expression.BONE_GAIN_DEFAULT`，绑定和设置只存设过的值 | 同上（`gains.bone_gains`） |
 | `set_smoothing` | `{value}` | 0~1 | 同上 |
 | `set_channel_gain` | `{name, value}` | 0~3 | 同上 |
 | `force_channel` | `{name, on}` | 测试：强制为 1 | — |
@@ -481,7 +482,7 @@ mods/ch03_012_001/ch03_012_0012.json
    "conditions": "airi.battle",                  # 可省：用玩家的全局条件规则
    "drivers": "airi.halo",                       # 可省：用玩家选的驱动配置
    "gains": {"for_profile": "airi.face", "master_gain": 1.0, "region_gains": {"mouth": 1.0},
-             "channel_gains": {"mouthSmileLeft": 1.2}},
+             "bone_gains": {"eye": 0.6}, "channel_gains": {"mouthSmileLeft": 1.2}},
    "eyes": {"full_deg": {"yaw": 25, "pitch": 20}, "invert": {"yaw": false}, "sets": {"look": true}},
    "fingerprints": {"ch03_012_0012": "1a2b3c4d"}}
 mods/ch03_012_001/sculpt/Airi_b865a681.json
