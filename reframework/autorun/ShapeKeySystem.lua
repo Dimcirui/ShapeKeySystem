@@ -8,6 +8,9 @@ local SKS = require("ShapeKeySystem_Core.API")
 local DebugUI = require("ShapeKeySystem_Core.DebugUI")
 local Games = require("ShapeKeySystem_Games.Registry")
 local D = require("ShapeKeySystem_UI.Draw")
+local U = require("ShapeKeySystem_Core.Util")
+-- 面部导航图在加载模块时枚举，须与适配器初始化共用同一份目录。
+U.begin_json_scan()
 local Faces = require("ShapeKeySystem_UI.Faces")
 local Panel = require("ShapeKeySystem_UI.Panel")
 local L = require("ShapeKeySystem_Core.I18n")
@@ -21,6 +24,7 @@ local ok, why = false, nil
 -- also installs the adapter's hooks (write safety: release on cutscene skip / stop, rescan after
 -- equipment rebuilds and menus)
 if Game then ok, why = SKS.init(Game) end
+U.end_json_scan()
 if not ok then
     -- translated while drawing: the interface language can change after load
     re.on_draw_ui(function()

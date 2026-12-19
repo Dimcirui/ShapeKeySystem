@@ -333,23 +333,19 @@ end
 --                 channel_hash, values, overrides }; user before mods, general before folders
 P.sculpt_list = {}
 
-local function glob(rx)
-    local ok, files = pcall(fs.glob, rx)
-    return ok and type(files) == "table" and files or {}
-end
-
 -- P.sculpt_errors: { path, id, msg } of the files left out of the list because they are invalid
 function P.load_sculpt()
     json_cache = nil   -- 重新读盘时绑定文件也一起重读
     local list, errors = {}, {}
+    local paths = U.json_paths()
     for _, source in ipairs({ "user", "mods" }) do
         local found = {}
-        for _, p in ipairs(glob("ShapeKeySystem\\\\" .. source .. "\\\\sculpt\\\\[^\\\\]+\\.json")) do
-            found[#found + 1] = { path = p, folder = nil }
-        end
-        for _, p in ipairs(glob("ShapeKeySystem\\\\" .. source .. "\\\\[^\\\\]+\\\\sculpt\\\\[^\\\\]+\\.json")) do
-            local folder = p:match("ShapeKeySystem[\\/]" .. source .. "[\\/]([^\\/]+)[\\/]sculpt[\\/]")
-            if folder and folder ~= "sculpt" then found[#found + 1] = { path = p, folder = folder } end
+        local root = "^ShapeKeySystem\\" .. source .. "\\"
+        for p in pairs(paths) do
+            local folder = p:match(root .. "([^\\]+)\\sculpt\\[^\\]+%.json$")
+            if (folder and folder ~= "sculpt") or p:match(root .. "sculpt\\[^\\]+%.json$") then
+                found[#found + 1] = { path = p, folder = folder }
+            end
         end
         table.sort(found, function(a, b)
             if (a.folder or "") ~= (b.folder or "") then return (a.folder or "") < (b.folder or "") end

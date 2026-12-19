@@ -6,6 +6,7 @@
 -- (ellipses in image pixels). Drop in a new pair of manifest + folder to add a style; it is picked up
 -- when scripts are reset.
 
+local U = require("ShapeKeySystem_Core.Util")
 local F = {}
 
 F.DEFAULT = "portrait"
@@ -47,13 +48,9 @@ end
 
 function F.refresh()
     styles, by_id = {}, {}
-    local ok, files = pcall(fs.glob, "ShapeKeySystem\\\\faces\\\\[^\\\\]+\\.json")
-    if ok and type(files) == "table" then
-        for _, p in ipairs(files) do
-            local id = p:match("([^\\/]+)%.json$")
-            local s = id and load_one(p, id)
-            if s then styles[#styles + 1] = s; by_id[id] = s end
-        end
+    for _, f in ipairs(U.list_json("faces")) do
+        local s = load_one(f.path, f.base)
+        if s then styles[#styles + 1] = s; by_id[f.base] = s end
     end
     -- default first, the rest by name
     table.sort(styles, function(a, b)
