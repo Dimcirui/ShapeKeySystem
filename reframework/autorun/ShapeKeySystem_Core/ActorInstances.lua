@@ -454,6 +454,22 @@ local function target_ready(target)
     return Guard.mesh_ready(target.mesh)
 end
 
+-- 编辑焦点切换时实例会重建。按角色保存短期权重，不保存模型引用。
+M.expression_leases = {}
+function M.overlay(actor, prog, out, skip)
+    local leases = M.expression_leases[actor]
+    if not leases then return skip end
+    for name, entry in pairs(leases) do
+        local slot = prog.slot_of[name]
+        if slot then
+            out[slot] = entry.value
+            skip = skip or {}
+            skip[slot] = true
+        end
+    end
+    return skip
+end
+
 local function has_work(rig)
     if not adapter.skip_empty_actors then return true end
     -- Empty actors remain discoverable and selectable. Only their per-frame work sleeps.
@@ -507,6 +523,14 @@ local function drive(rig, options, index, in_cutscene)
                 raws = raws or {}; raws[hit] = e.value
             end
         end
+    end
+    if M.expression_leases[rig.actor] then
+        if out ~= rig.O then
+            rig.O = rig.O or {}
+            for i = 1, rig.prog.n do rig.O[i] = out[i] end
+            out = rig.O
+        end
+        skip = M.overlay(rig.actor, rig.prog, out, skip)
     end
     for _, target in ipairs(rig.targets) do
         if not target_ready(target) then target.stable = 0
@@ -626,6 +650,12 @@ function M.refresh_soon()
 end
 
 -- the first rig of a character: its key groups (options in effect) and model folder
+function M.expression_rig(actor)
+    for _, rig in ipairs(rigs) do
+        if rig.actor == actor and #rig.targets > 0 then return rig end
+    end
+end
+
 function M.actor_info(actor)
     for _, rig in ipairs(rigs) do
         if rig.actor == actor then return { key_groups = rig.key_groups, folder = rig.folder } end

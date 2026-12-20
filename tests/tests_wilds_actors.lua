@@ -1,4 +1,7 @@
 -- NPC 使用独立绑定。切换编辑角色前后，后台实例仍应用各自的表情和捏脸预设。
+ROOT.get_address=function() return 0x6100 end
+ROOT:call("get_Child").get_address=function() return 0x6110 end
+ARMOR.get_address=function() return 0x6120 end
 local names = {"JawOpen", "FaceSize"}
 local function mesh_part(name, resource_name, addr, count)
     local weights = {}
@@ -121,8 +124,37 @@ assert(SKS.call("select_actor", {id = "erik"}))
 ticks(60)
 assert(SKS.state.expression.profile.id == "erik" and SKS.state.sculpt.preset.folder == "erik")
 assert(SKS.state.scene.parts[1].id == "erik_ch04_010_0000" and applied(gw, .3, .45))
+local player = api.actor_expression("hunter")
+local function jaw()
+    for _, ch in ipairs(player.channels()) do
+        if ch.name:lower() == "jawopen" then return ch.name end
+    end
+end
+local a1, a2 = api.actor_expression("alma"), api.actor_expression("nata")
+assert(a1.channels()[1].name == "JawOpen" and a2.channels()[1].name == "JawOpen")
+assert(not a1.set("dance", "FaceSize", .2))
+assert(player.set("dance", jaw(), .81))
+assert(a1.set("dance", "JawOpen", .91) and a2.set("dance", "JawOpen", .12))
+ticks(1)
+assert(applied(aw, .91, .75) and applied(nw, .12, .35))
 assert(SKS.call("select_actor", {id = "alma"}))
-ticks(120)
+assert(math.abs(WEIGHTS[1] - .81) < 1e-6)
+for i = 1, 115 do
+    if i == 100 then assert(player.set("dance", jaw(), .42)) end
+    a1.set("dance", "JawOpen", .91)
+    a2.set("dance", "JawOpen", .12)
+    ticks(1)
+end
+assert(a1.channels()[1].name == "JawOpen" and a2.channels()[1].name == "JawOpen")
+assert(applied(aw, .91, .75) and applied(nw, .12, .35))
+assert(math.abs(WEIGHTS[1] - .42) < 1e-6)
+player.release_all("dance")
+a1.release_all("dance")
+ticks(2)
+assert(applied(aw, .6, .75) and applied(nw, .12, .35))
+require("ShapeKeySystem_Core.ActorInstances").expression_leases.nata.JawOpen.expires = -1
+ticks(2)
+assert(applied(nw, .2, .35))
 assert(SKS.state.scene.parts[1].id == "ch00_500_0000", "the part ID comes from the loaded mesh")
 assert(SKS.state.expression.profile.id == "alma" and SKS.state.sculpt.preset.folder == "alma")
 assert(applied(nw, .2, .35) and applied(aw, .6, .75), "NPCs keep separate weights after switching")

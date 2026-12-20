@@ -1718,7 +1718,8 @@ local function drive(rig, primary, index)
     local out, ext_skip = rig.W, nil
     local cond_on = rig.primary and C.cond_live and CondExpr.any()
     local touch_on = Touch.any()
-    if not expr_on or cond_on or touch_on or Ext.any() then
+    local scoped = rig.primary and ActorInstances.expression_leases[Actors.selected]
+    if not expr_on or cond_on or touch_on or Ext.any() or scoped then
         out = rig.O or {}
         rig.O = out
         local Wt = rig.W
@@ -1726,6 +1727,11 @@ local function drive(rig, primary, index)
         if cond_on then CondExpr.apply(prog, C.resolve_slot, out) end
         if touch_on then Touch.apply(prog, C.resolve_slot, out) end
         if Ext.any() then ext_skip = Ext.apply(prog, C.resolve_slot, out) end
+        if scoped then
+            local skip = {}
+            for slot in pairs(ext_skip or {}) do skip[slot] = true end
+            ext_skip = ActorInstances.overlay(Actors.selected, prog, out, skip)
+        end
     end
     local t2 = timer()
     local eps = eff("write_epsilon")
@@ -1942,6 +1948,12 @@ local function tick()
     Playback.tick(false)
     C.frame = C.frame + 1
     local f = C.frame
+    for actor, entries in pairs(ActorInstances.expression_leases) do
+        for name, e in pairs(entries) do
+            if clock() > e.expires then entries[name] = nil end
+        end
+        if not next(entries) then ActorInstances.expression_leases[actor] = nil end
+    end
     if Ext.expire() then Sculpt.mark_dynamic(); C.build_external_state() end
     local now = clock()
     local dt = min(now - (C.last_tick or now), 0.1)
@@ -4175,6 +4187,65 @@ end
 
 -- publish: _G.ShapeKeySystemAPI, and run callbacks other plugins queued before SKS loaded
 -- (_G.ShapeKeySystemAPI_pending = { fn, ... }, each called with the API table)
+-- 仅开放角色当前模型实际绑定的表情通道。每次查询重新定位角色，避免沿用上一个编辑对象的配置。
+function PUB.actor_expression(id)
+    if not Actors.enabled() or type(id) ~= "string" or not known_actor(id) then return nil end
+    local leases = ActorInstances.expression_leases
+    local api = {actor = id}
+    local allowed = {}
+    function api.channels()
+        local rig, prog
+        if id == Actors.selected then
+            for _, r in ipairs(C.rigs) do if r.primary then rig = r; break end end
+            prog = C.prog
+        else
+            rig = ActorInstances.expression_rig(id)
+            prog = rig and rig.prog
+        end
+        local list = {}
+        allowed = {}
+        if not rig or not prog then return list end
+        for _, target in ipairs(rig.targets) do
+            for _, slot in ipairs(target.slots) do
+                local name = prog.names[slot]
+                if name then
+                    if not allowed[name] then
+                        allowed[name] = {name = name, parts = {}}
+                        list[#list+1] = allowed[name]
+                    end
+                    local parts = allowed[name].parts
+                    parts[#parts+1] = target.name
+                end
+            end
+        end
+        return list
+    end
+    function api.get(name)
+        local e = leases[id] and leases[id][name]
+        if e then return e.value, "external:" .. e.owner end
+        if id == Actors.selected then return PUB.get(name) end
+    end
+    function api.set(owner, name, value, opts)
+        if not allowed[name] or not check_owner(owner) or type(value) ~= "number" or value ~= value then return false end
+        local ttl = type(opts) == "table" and opts.ttl or Ext.DEFAULT_TTL
+        if type(ttl) ~= "number" or not (ttl > 0 and ttl <= Ext.MAX_TTL) then return false end
+        leases[id] = leases[id] or {}
+        local e = leases[id][name] or {}
+        if e.owner and e.owner ~= owner then return false end
+        e.owner, e.value, e.expires = owner, U.clamp(value, 0, 1), clock() + ttl
+        leases[id][name] = e
+        return true
+    end
+    function api.release(owner, name)
+        local e = leases[id] and leases[id][name]
+        if e and e.owner == owner then leases[id][name] = nil end
+    end
+    function api.release_all(owner)
+        for name in pairs(leases[id] or {}) do api.release(owner, name) end
+    end
+    return api
+end
+
 function C.publish_api()
     rawset(_G, "ShapeKeySystemAPI", PUB)
     local pending = rawget(_G, "ShapeKeySystemAPI_pending")
