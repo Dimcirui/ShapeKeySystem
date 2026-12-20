@@ -118,7 +118,16 @@ def py_measure(family, size, s):
     l, t, r, b = f.getbbox(s)
     return f.getlength(s), size * 1.33
 G.py_measure = py_measure
-L.execute('dofile("%s")' % os.path.join(GAME, "autorun", "ShapeKeySystem.lua").replace("\\", "/"))
+L.execute("""
+    local glob, scans = fs.glob, 0
+    fs.glob = function(...)
+        scans = scans + 1
+        return glob(...)
+    end
+    dofile(ENTRY)
+    fs.glob = glob
+    assert(scans == 1, "SKS startup directory scans: " .. scans)
+""")
 # REFramework finds autorun modules only while scripts load: later requires of files fail
 L.execute('package.searchers[2] = function(name) return "autorun module after load: " .. name end')
 # conditions every frame here (the game samples 20 times a second): checks step frame by frame

@@ -50,6 +50,18 @@ local unicode = U.path("user", "json-tests", "中文预设.json")
 U.save_json(unicode, { marker = 4 })
 check(U.load_json(unicode).marker == 4, "Unicode preset names use enumeration and remain readable")
 
+-- 初始化结束后，外部工具增删配置必须反映到下次列表中。
+local folder = "user\\scan-test"
+local added = U.path(folder, "added.json")
+U.save_json(added, { marker = 5 })
+U.save_json(U.path(folder, "nested", "skip.json"), { marker = 6 })
+local files = U.list_json(folder)
+check(#files == 1 and files[1].path == added, "refresh sees new files but skips nested folders")
+local scan = fs.glob
+fs.glob = function(...) return {} end
+check(#U.list_json(folder) == 0, "refresh removes paths absent from the next scan")
+fs.glob = scan
+
 local exact = U.path("user", "json-tests", "A+B[1](v).json")
 U.save_json(exact, { marker = 3 })
 io.open = nil

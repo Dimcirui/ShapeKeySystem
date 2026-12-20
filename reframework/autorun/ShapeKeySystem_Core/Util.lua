@@ -9,9 +9,25 @@ function U.path(...)
     return U.ROOT .. table.concat({ ... }, "\\")
 end
 
+-- 每次 fs.glob 都会遍历整个 data 目录。初始化只列一次文件，之后手动刷新要能看到外部增删。
+local startup_paths
+function U.json_paths()
+    if startup_paths then return startup_paths end
+    local ok, files = pcall(fs.glob, [[ShapeKeySystem\\.*\.json]])
+    local paths = {}
+    if ok and type(files) == "table" then
+        for _, path in ipairs(files) do paths[path:gsub("/", "\\")] = true end
+    end
+    return paths
+end
+
+function U.begin_json_scan() startup_paths = U.json_paths() end
+function U.end_json_scan() startup_paths = nil end
+
 -- 只读检查使用 REF 的数据目录，不缓存缺失结果；调用结束前释放文件句柄。
 function U.file_exists(path)
     if type(path) ~= "string" or path == "" then return false end
+    if startup_paths and startup_paths[path] then return true end
     -- Windows 的 Lua 文件打开可能按本地编码解析名称；非 ASCII 名称交给目录枚举。
     if not path:find("[\128-\255]") and io and type(io.open) == "function" then
         local ok, file = pcall(io.open, path, "rb")
@@ -43,13 +59,11 @@ end
 -- List the .json files directly inside ShapeKeySystem\<sub> ("builtin\\profiles" etc.).
 -- Returns { {path=, file=, base=} }, sorted by file name.
 function U.list_json(sub)
-    local pattern = "ShapeKeySystem\\\\" .. sub:gsub("\\", "\\\\") .. "\\\\[^\\\\]+\\.json"
-    if sub == "" then pattern = "ShapeKeySystem\\\\[^\\\\]+\\.json" end
-    local ok, files = pcall(fs.glob, pattern)
+    local dir = sub == "" and U.ROOT or U.path(sub) .. "\\"
     local out = {}
-    if ok and type(files) == "table" then
-        for _, p in ipairs(files) do
-            local file = p:match("([^\\/]+)$")
+    for p in pairs(U.json_paths()) do
+        local parent, file = p:match("^(.*\\)([^\\]+)$")
+        if parent == dir then
             out[#out + 1] = { path = p, file = file, base = file:gsub("%.json$", "") }
         end
     end
