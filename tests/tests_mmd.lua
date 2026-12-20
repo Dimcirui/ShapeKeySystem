@@ -93,6 +93,17 @@ local aidx = Names.build_index(an, ra.aliases, ra.channels)
 local asel = Names.match_part(aidx, { "eyeBlinkLeft", "EyeClosedLeft" })
 check(asel[1] and asel[2] == asel[1], "ARKit: alias and canonical both kept (no ranking)")
 
+do
+    local upper, lower = "Anger_____怒__L", "anger_____怒__L"
+    local exact = Names.build_index({upper, lower, "other"}, {}, {
+        {exact = true, any = {"Anger_L"}}, {exact = true}, {unless = {lower}},
+    })
+    local hit = Names.match_part(exact, {"node." .. upper .. "_LOD2", lower, "ANGER_____怒__L", "Anger_L", "other"})
+    check(hit[1] == 1 and hit[2] == 2 and not hit[3] and not hit[4] and not hit[5], "exact: case, LOD, any and unless")
+    hit = Names.match_part(exact, {"anger_l", "node.Anger_L", "OTHER"})
+    check(not hit[1] and hit[2] == 1 and hit[3] == 3, "exact: fallback keeps case, ordinary channels still fold")
+end
+
 -- VRChat avatar faces (real key lists from the "Body" mesh): coverage ranking picks the avatar's own profile
 local VRC_EXPECT = { airi = "airi", chocolat = "chocolat", plum = "chocolat", lime = "chocolat",
     kaguya = "kaguya", karin = "karin", kipfel = "kipfel", mafuyu = "mafuyu", maya = "maya",
