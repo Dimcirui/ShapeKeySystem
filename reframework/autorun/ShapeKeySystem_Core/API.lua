@@ -331,11 +331,11 @@ local function drop_rigs(reason, rescan_after)
     C.warm = C.warm or {}
     for _, r in ipairs(C.rigs) do
         for _, t in ipairs(r.targets) do
-            if t.addr then C.warm[t.addr] = { stable = t.stable, ready = t.ready } end
+            if t.addr then C.warm[t.addr] = { stable = t.stable, ready = t.ready, name = t.name, layout = t.layout, channels = t.channels, sig = r.psig } end
         end
     end
     C.rigs, C.parts, C.instances, C.pending_zero = {}, {}, {}, {}
-    Sculpt.clear_targets()
+    Sculpt.clear_targets(C.cs_scene_search and SKS.adapter.segment_settle)
     Cnd.reset()
     Scene.no_targets = {}
     Scene.forget_search()
@@ -1392,7 +1392,9 @@ local function scan_full()
     for _, r in ipairs(res.rigs) do
         for _, t in ipairs(r.targets) do
             local o = t.addr and (old[t.addr] or warm[t.addr])
-            if o then
+            if o and (old[t.addr] or not SKS.adapter.segment_settle or not C.cs_scene_search or
+                (o.name == t.name and o.layout == t.layout and o.channels == t.channels
+                    and o.sig == r.psig and Guard.mesh_ready(t.mesh))) then
                 t.stable, t.ready = o.stable, o.ready
                 if o.count == t.count and o.layout == t.layout then t.last = o.last end
             end
@@ -1821,6 +1823,8 @@ end
 local function cs_end()
     if not CS.active then return end
     CS.active, CS.seg_t0, CS.scanned = false, nil, false
+    CS.skipping, CS.finished, CS.retry = nil, nil, nil
+    ActorInstances.forget_segment()
     C.cs_scene_search = false
 end
 
@@ -1837,15 +1841,27 @@ local function cutscene_gate(f)
         end
     end
     if CS.released then
-        if not CS.released_at or f - CS.released_at < CS_REARM_FRAMES then return false end
-        Trail.event("cutscene still playing %d frames after release: re-arm", f - CS.released_at)
+        if not CS.released_at or (not CS.finished and f - CS.released_at < CS_REARM_FRAMES) then return false end
+        Trail.event("cutscene still playing %d frames after release: re-arm (%s)", f - CS.released_at,
+            CS.finished or "timeout")
         CS.seg, CS.seg_t0, CS.released, CS.scanned = "?", f, false, false
         drop_rigs("cutscene re-arm", nil)
         C.scan_at = {}
     end
-    if f - CS.seg_t0 < Guard.SETTLE_FRAMES then CS.status = "segment settling"; return false end
+    CS.skipping, CS.finished = nil, nil
+    if f - CS.seg_t0 < (SKS.adapter.segment_settle or Guard.SETTLE_FRAMES) then
+        CS.status = "segment settling"
+        return false
+    end
     if not CS.scanned then
         CS.scanned = true
+        -- 加载帧可能已把下一次角色搜索推到 math.huge。片段就绪时重新启动过场轮询。
+        local search = SKS.adapter.actor_search
+        if search and search.periodic and search.periodic() then
+            C.actors_at = f
+            ActorInstances.refresh_soon()
+            CS.retry = 0
+        end
         C.scan_at = { f }
     end
     CS.status = string.format("driving segment %s", tostring(CS.seg or "?"))
@@ -1953,6 +1969,7 @@ local function tick()
             if search and search.sequence then search.sequence() end
             -- 同地址的表情目标也须在新地图重新预热，然后才能绑定部件骨骼。
             C.warm = nil
+            ActorInstances.forget_segment()
         end
         C.stage = stage
     end
@@ -1992,6 +2009,7 @@ local function tick()
     local face = C.rigs[1] and C.rigs[1].face
     NativeSignals.tick(SKS.adapter, (face or not cutscene) and true or "hold", { face = face })
     lap("recorder")
+    local finish_segment_scan = false
     if actors_ready and Actors.enabled() then
         local search = SKS.adapter.actor_search
         local due = f >= (C.actors_at or 0)
@@ -2000,6 +2018,15 @@ local function tick()
             -- search.periodic: the adapter keeps the 60-frame search for now (Wilds cutscenes)
             C.actors_at = (search and not (search.periodic and search.periodic())) and math.huge or f + 60
             refresh_actors()
+            if cutscene and CS.retry then
+                ActorInstances.check_soon()
+                if CS.retry < 2 and (#Actors.list <= 1 or ActorInstances.missing_copies(Actors.list)) then
+                    CS.retry = CS.retry + 1
+                    C.actors_at = f + CS.retry * 8
+                else
+                    CS.retry, finish_segment_scan = nil, true
+                end
+            end
         end
     end
     lap("actor_list")
@@ -2012,6 +2039,7 @@ local function tick()
     actor_now = clock()
     o.paused = (C.last_gate == "stable" and not C.menu and not C.preview_open) and actor_paused or nil
     ActorInstances.tick(f, o)
+    if finish_segment_scan then ActorInstances.forget_segment() end
     lap("actors")
     -- menu mode (player not set up: title screen, save select, loading) drives whatever hunters
     -- the scene holds; entering or leaving it lets go of everything (the player is being built)
@@ -2062,7 +2090,10 @@ local function tick()
     end
     local periodic = SKS.adapter.inspect_before_scan and now >= (C.next_periodic_at or 0)
         or not SKS.adapter.inspect_before_scan and f >= C.next_periodic
-    if due or ((C.menu or eff("periodic_scan_sec") > 0) and periodic) then
+    if not actors_ready and SKS.adapter.segment_settle then
+        -- 跳过期间空列表的兜底扫描会提前取回即将卸载的对象。片段就绪时会重新排期。
+        if #C.scan_at > 0 then C.scan_at = {} end
+    elseif due or ((C.menu or eff("periodic_scan_sec") > 0) and periodic) then
         if C.scan_after_frame and f < C.scan_after_frame then
             C.scan_at = {C.scan_after_frame}
         elseif ActorInstances.scanned_frame == f then
@@ -3339,7 +3370,7 @@ function SKS.init(adapter)
     end
     if adapter.init then
         local ok, why = adapter.init({ release = SKS.on_release, segment = SKS.on_segment, rebuilt = SKS.on_rebuilt,
-                                       menu = SKS.on_menu, preview = SKS.on_preview })
+                                       menu = SKS.on_menu, preview = SKS.on_preview, skip_end = SKS.on_skip_end })
         if ok == false then return false, why end
     end
     SKS.adapter = adapter
@@ -3427,6 +3458,13 @@ function SKS.on_release(reason)
     end
     Trail.event("hook %s (cs active %s, released %s, rigs %d)", tostring(reason), tostring(CS.active), tostring(CS.released), #C.rigs)
     zero_ready_targets(reason)   -- the meshes are still valid in the pre-hook
+    local skipping = SKS.adapter.segment_settle and CS.active and (reason == "requestSkip" or reason == "execSkip")
+    if skipping then
+        if not CS.released then ActorInstances.save_segment() end
+    else
+        ActorInstances.forget_segment()
+    end
+    CS.skipping, CS.finished, CS.retry = skipping, nil, nil
     CS.released, CS.released_at = true, C.frame
     CS.status = tostring(reason) .. ": released until the next segment"
     drop_rigs("cutscene " .. tostring(reason), nil)
@@ -3436,9 +3474,15 @@ function SKS.on_release(reason)
     return true
 end
 
+function SKS.on_skip_end(name)
+    if CS.released and CS.skipping and not CS.finished then CS.finished = name end
+end
+
 -- a cutscene segment starts (pre-hook)
 function SKS.on_segment(index)
     Trail.event("hook segment(%s) (cs active %s, released %s, rigs %d)", tostring(index), tostring(CS.active), tostring(CS.released), #C.rigs)
+    if SKS.adapter.segment_settle and CS.active and not CS.released then ActorInstances.save_segment() end
+    CS.skipping, CS.finished, CS.retry = nil, nil, nil
     zero_ready_targets("segment start")
     CS.seg, CS.seg_t0, CS.released, CS.scanned = index, C.frame, false, false
     drop_rigs("cutscene segment " .. tostring(index), nil)

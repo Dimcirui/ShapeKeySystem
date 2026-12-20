@@ -168,7 +168,13 @@ function S.rebuild(parts, owned, presets_of)
     for _, t in ipairs(targets) do
         local o = t.addr and prev_t[t.addr]
         if o and o.layout == t.layout then t.stable, t.last = o.stable, o.last
-        elseif t.addr and warm[t.addr] then t.stable = warm[t.addr] end
+        elseif t.addr and warm[t.addr] then
+            local saved = warm[t.addr]
+            if type(saved) == "number" then t.stable = saved
+            elseif saved.id == t.id and saved.layout == t.layout and G.mesh_ready(t.mesh) then
+                t.stable = saved.stable
+            end
+        end
     end
     warm = {}
     -- dynamic keys (other plugins, drivers, mocap, conditional clips, touch) by normalised name
@@ -212,8 +218,12 @@ end
 
 -- Rigs are dropped many times in combat (parts change on hits): without the warm-up surviving,
 -- every drop paused all sculpt-only keys for STABLE_FRAMES.
-function S.clear_targets()
-    for _, t in ipairs(K.targets) do if t.addr then warm[t.addr] = t.stable end end
+function S.clear_targets(check_layout)
+    for _, t in ipairs(K.targets) do
+        if t.addr then
+            warm[t.addr] = check_layout and { stable = t.stable, layout = t.layout, id = t.id } or t.stable
+        end
+    end
     K.targets = {}
 end
 

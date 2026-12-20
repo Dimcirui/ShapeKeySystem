@@ -174,10 +174,77 @@ SCENE.call = function(self, method, ty)
     end}
 end
 loaded[2] = nil
+SKS.on_segment(42)
+DEMO.load = true
+ticks(1)
+DEMO.load = false
 DEMO.busy = true
 ticks(120)
 assert(SKS.state.actors.selected == "nata" and applied(cw, .2, .35), "the renamed timeline face uses Nata's binding")
 assert(applied(gcw, .3, .45) and applied(ecw, .8, .65), "timeline meshes resolve to Gemma and Erik independently of object names")
+local _, alma_copy, acw = npc("AlmaTimeline", "FaceCopy", "ch00_500_0000", 0xC300, nil, 2, .006)
+cutscene_faces[4] = alma_copy
+ticks(120)
+assert(applied(acw, .6, .52), "periodic search binds Alma when she appears later in the segment")
+local cg, anchor = npc("NPC102_00_001_00", "ch00_500_0001", "ch00_500_0000", 0xD300, 0, 2, .006)
+anchor._joints = {}
+local body, bw = mesh_part("ch04_000_0000", "ch04_000_0000", 0xD400)
+attach(cg, body)
+cutscene_faces[5] = anchor
+ticks(150)
+assert(applied(bw, 0, .52), "Lua search binds Alma's body even when her face lacks signal joints")
+local native, convert = sks_native, sdk.to_managed_object
+sdk.to_managed_object = function(address) return address == 0xD310 and anchor or body end
+sks_native = {motion_meshes = function()
+    return {0xD310, "Art/Model/Character/ch00/500/0000/ch00_500_0000.mesh",
+        0xD400, "Art/Model/Character/ch04/0/00/00/00/ch04_000_0000.mesh"}
+end}
+local found = SKS.adapter.additional_faces(true)
+sks_native, sdk.to_managed_object = native, convert
+assert(#found == 1 and found[1] == anchor, "native search uses the face as anchor and excludes clothing")
+HOOKS.requestSkip()
+HOOKS.execSkip()
+bw[1], acw[1] = nil, nil
+ticks(3)
+assert(not bw[1] and not acw[1], "skip holds all writes before completion")
+HOOKS.notifyCutSkipEnd()
+local late, late_face, late_weights = npc("LateGemma", "LateFace", "ch00_505_0000", 0xE300, nil, 1, .003)
+cutscene_faces[6] = late_face
+ticks(4)
+assert(not bw[1] and not acw[1], "no writes while the segment settles")
+ticks(6)
+assert(applied(bw, 0, .52) and applied(acw, .6, .52), "same meshes resume within ten frames")
+assert(not late_weights[1], "new mesh still warms up")
+ticks(40)
+assert(applied(late_weights, .3, .45), "new mesh binds after warm-up")
+HOOKS.requestSkip()
+HOOKS.execSkip()
+HOOKS.notifySkipFadeEnd()
+cutscene_faces[5], cutscene_faces[6] = nil, nil
+bw[1] = nil
+ticks(9)
+assert(not bw[1], "missing Alma copy stays released")
+cutscene_faces[5] = anchor
+ticks(10)
+assert(applied(bw, 0, .52), "retry finds a late copy even with other NPCs present")
+HOOKS.requestSkip()
+HOOKS.execSkip()
+HOOKS.notifySkipFadeEnd()
+bw[1] = nil
+body._mesh.get_BlendShapeChannelWeightCount = function() return 0 end
+ticks(10)
+assert(not bw[1], "same address cannot bypass the weight buffer check")
+body._mesh.get_BlendShapeChannelWeightCount = function() return 2 end
+ticks(15)
+assert(not bw[1], "an unready buffer restarts the full warm-up")
+ticks(25)
+assert(applied(bw, 0, .52), "a restored buffer becomes writable after warm-up")
+HOOKS.requestSkip()
+HOOKS.unload()
+HOOKS.notifySkipFadeEnd()
+bw[1] = nil
+ticks(12)
+assert(not bw[1], "late skip notification cannot override unload")
 DEMO.busy = false
 loaded[2] = nata
 nf._joints = {}
