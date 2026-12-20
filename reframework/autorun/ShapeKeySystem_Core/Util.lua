@@ -27,7 +27,8 @@ function U.end_json_scan() startup_paths = nil end
 -- 只读检查使用 REF 的数据目录，不缓存缺失结果；调用结束前释放文件句柄。
 function U.file_exists(path)
     if type(path) ~= "string" or path == "" then return false end
-    if startup_paths and startup_paths[path] then return true end
+    local listed = startup_paths and path:gsub("/", "\\")
+    if listed and startup_paths[listed] then return true end
     -- Windows 的 Lua 文件打开可能按本地编码解析名称；非 ASCII 名称交给目录枚举。
     if not path:find("[\128-\255]") and io and type(io.open) == "function" then
         local ok, file = pcall(io.open, path, "rb")
@@ -37,6 +38,8 @@ function U.file_exists(path)
             return true
         end
     end
+    -- 初始化期间的文件列表包含全部配置 JSON，不在列表里的配置文件不存在。
+    if listed and listed:sub(1, #U.ROOT) == U.ROOT and listed:find("%.json$") then return false end
     -- 未提供 `io.open` 的框架使用精确路径匹配，避免文件名中的正则符号扩大匹配范围。
     local pattern = path:gsub("/", "\\"):gsub("([\\%.%[%]%(%)%{%}%*%+%?%^%$%|])", "\\%1")
     local ok, files = pcall(fs.glob, pattern)

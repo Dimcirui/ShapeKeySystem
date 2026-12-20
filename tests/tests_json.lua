@@ -62,6 +62,17 @@ fs.glob = function(...) return {} end
 check(#U.list_json(folder) == 0, "refresh removes paths absent from the next scan")
 fs.glob = scan
 
+-- 初始化期间，非 ASCII 名称也由同一份列表判断，存在与缺失都不再扫描目录。
+local missing = U.path("user", "json-tests", "不存在.json")
+U.begin_json_scan()
+local scans = 0
+fs.glob = function(...) scans = scans + 1; return scan(...) end
+local seen, absent = U.file_exists(unicode), U.file_exists(missing)
+fs.glob = scan
+U.end_json_scan()
+check(seen and not absent and scans == 0, "startup checks of Unicode names use the startup list")
+check(not U.file_exists(missing) and U.file_exists(unicode), "Unicode names are checked on disk after startup")
+
 local exact = U.path("user", "json-tests", "A+B[1](v).json")
 U.save_json(exact, { marker = 3 })
 io.open = nil
