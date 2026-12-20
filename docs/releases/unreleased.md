@@ -1,5 +1,14 @@
-# ShapeKeySystem 1.28.1
+# 未发布
+
+<!-- 下一版的发布说明。写法见 docs/writing/release_guideline.md，流程见 docs/writing/version_guideline.md。
+     每条一行：- **对象**：一句话结论。定版时删掉空的小节，标题改为 # ShapeKeySystem X.Y.Z。 -->
+
+## ⚠️ 不兼容变更
+
+## 新增
 
 ## 变更
 
-- **启动**：安装的文件较多时，游戏启动和重载脚本更快
+- **表情配置**：终末地配置让角色自带的眼部表情形态键保持关闭
+
+## 修复
