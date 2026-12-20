@@ -46,6 +46,45 @@ function M.release(reason)
     M.state.rev = M.state.rev + 1
 end
 
+-- 只保存标量。新片段必须重新找到同一角色、部件和通道布局，并通过完整缓冲区检查。
+local segment
+function M.forget_segment() segment = nil end
+
+function M.save_segment()
+    segment = { expires = frame + 150, meshes = {}, expected = {} }
+    for _, rig in ipairs(rigs) do
+        if rig.actor then segment.expected[rig.actor] = (segment.expected[rig.actor] or 0) + 1 end
+        local function save(t)
+            if t.addr and t.layout and t.stable >= Guard.STABLE_FRAMES then
+                segment.meshes[t.addr] = { id = rig.id, sig = rig.psig, name = t.name, layout = t.layout, n = t.channels }
+            end
+        end
+        for _, t in ipairs(rig.targets) do save(t) end
+        for _, t in ipairs(rig.manual) do save(t) end
+    end
+end
+
+function M.missing_copies(list)
+    if not segment then return false end
+    for actor, count in pairs(segment.expected) do
+        local present = 0
+        for _, entry in ipairs(list) do
+            if entry.id == actor then present = entry.copies; break end
+        end
+        if present < count then return true end
+    end
+    return false
+end
+
+local function resume_target(rig, t)
+    local old = segment and frame <= segment.expires and segment.meshes[t.addr]
+    if old and old.id == rig.id and old.sig == rig.psig and old.name == t.name
+        and old.layout == t.layout and old.n == t.channels and Guard.mesh_ready(t.mesh) then
+        t.stable = Guard.STABLE_FRAMES
+        segment.resumed = (segment.resumed or 0) + 1
+    end
+end
+
 local function ready(options)
     if not adapter or not adapter.additional_faces then return false end
     if not options.enabled then return false end
@@ -241,6 +280,7 @@ local function build(raw, options, old)
                 owned[idx], slots[slot] = true, true
                 target.base[k] = base[Sculpt.key_of(part.names[idx + 1])] or 0
             end
+            resume_target(raw, target)
             raw.targets[#raw.targets + 1] = target
         end
         local manual = {mesh = part.mesh, n = part.n, stable = 0, values = {}, last = {}}
@@ -250,7 +290,12 @@ local function build(raw, options, old)
                 manual.values[#manual.values + 1] = {idx = i-1, name = name, value = value}
             end
         end
-        if #manual.values > 0 then raw.manual[#raw.manual + 1] = manual end
+        if #manual.values > 0 then
+            local ok, addr = pcall(part.mesh.get_address, part.mesh)
+            manual.addr, manual.layout, manual.name, manual.channels = ok and addr or nil, part.layout, part.id, part.n
+            resume_target(raw, manual)
+            raw.manual[#raw.manual + 1] = manual
+        end
     end
     local t3 = Perf.clock()
     Perf.record("actor_targets", t3 - t2)
@@ -341,6 +386,14 @@ local function scan_rigs(options, faces)
             end)
             if ok then found[#found + 1] = rig else errors[#errors+1] = tostring(rig) end
         end
+    end
+    if segment then
+        Trail.event("cutscene actors: resumed %d targets, %d rigs", segment.resumed or 0, #found)
+        for _, rig in ipairs(found) do
+            for _, t in ipairs(rig.targets) do if t.addr then segment.meshes[t.addr] = nil end end
+            for _, t in ipairs(rig.manual) do if t.addr then segment.meshes[t.addr] = nil end end
+        end
+        segment.resumed = 0
     end
     rigs, M.state.errors = found, errors
     local built = Perf.clock() - started
@@ -563,6 +616,10 @@ end
 
 -- the next tick scans again in full (a selection or binding changed); rigs whose token is
 -- unchanged are kept
+function M.check_soon()
+    next_scan = math.min(next_scan, frame + 1)
+end
+
 function M.refresh_soon()
     scanned_key, fresh = nil, false
     next_scan = math.min(next_scan, frame + 1)

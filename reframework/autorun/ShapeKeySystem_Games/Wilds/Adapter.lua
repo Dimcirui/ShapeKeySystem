@@ -25,7 +25,7 @@ local A = {
     id = "mhwilds",
     name = "Monster Hunter Wilds",
     -- ShapeKeySystem_Native.dll writes each mesh's queued weights in one call
-    native_write = true,
+    native_write = true, segment_settle = 5,
     instance_auto_profile = true, skip_empty_actors = true,
     -- 游戏中定期扫描先比对猎人的部件签名，未变时跳过；菜单、预览和过场照常完整扫描
     inspect_before_scan = true, inspect_gameplay_only = true,
@@ -156,10 +156,11 @@ local function mesh_path(mesh)
     return resource and resource:call("get_ResourcePath")
 end
 
-local function mesh_part(mesh)
-    local path = mesh_path(mesh)
+local function path_part(path)
     return path and path:lower():match("([%w_]+)%.mesh")
 end
+
+local function mesh_part(mesh) return path_part(mesh_path(mesh)) end
 
 -- 普通场景按 NPC 根节点认人。过场的对象名会变，以实际脸部资源路径兜底。
 local function npc_actor(face)
@@ -251,7 +252,20 @@ function A.additional_faces(cutscene_drive)
         local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"),
             sdk.find_type_definition("via.SceneManager"), "get_CurrentScene")
         local started = Perf.clock()
-        local candidates = A.scene_face_candidates()
+        -- 过场里的替换脸可能没有 fcParam_001，形态键也可能全在同级的身体网格上。
+        local native = rawget(_G, "sks_native")
+        local listed = type(native) == "table" and type(native.motion_meshes) == "function"
+            and select(2, pcall(native.motion_meshes))
+        local candidates
+        if type(listed) == "table" then
+            candidates = {}
+            for i = 1, #listed - 1, 2 do
+                if NPC_MESH[path_part(listed[i + 1])] then
+                    local face = sdk.to_managed_object(listed[i])
+                    if face then candidates[#candidates + 1] = face end
+                end
+            end
+        end
         local searched = Perf.clock()
         if candidates then
             MotionScan.each_list(cutscene_motions, candidates, function(face)
@@ -262,7 +276,10 @@ function A.additional_faces(cutscene_drive)
             searched = Perf.clock()
             MotionScan.each(cutscene_motions, motion, function(comp)
                 local face = comp:call("get_GameObject"):call("get_Transform")
-                if face and A.is_face(face) and npc_actor(face) then faces[#faces + 1] = face; return true end
+                if face and (NPC_MESH[mesh_part(mesh_of(face))] or (A.is_face(face) and npc_actor(face))) then
+                    faces[#faces + 1] = face
+                    return true
+                end
             end)
         end
         Perf.record("actor_find", searched - started)
@@ -641,6 +658,12 @@ end
 
 local function hook_cutscene(T_DEMO, events)
     if not T_DEMO then return end
+    -- 连续过场跳过一段后可能没有 onPlayStartTimeline。结束通知只标记，下一帧再检查播放状态。
+    if events.skip_end then
+        for _, name in ipairs({ "notifyCutSkipEnd", "notifySkipFadeEnd" }) do
+            hook_post("app.DemoMediator", name, function() events.skip_end(name) end)
+        end
+    end
     for _, name in ipairs({ "requestSkip", "execSkip", "requestStop(ace.DemoMediatorBase.cParamBase)",
                             "requestForceStop", "unload(ace.DemoMediatorBase.cParamBase)" }) do
         pcall(function()
