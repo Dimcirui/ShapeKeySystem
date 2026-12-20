@@ -104,11 +104,50 @@ do
     check(not hit[1] and hit[2] == 1 and hit[3] == 3, "exact: fallback keeps case, ordinary channels still fold")
 end
 
+do
+    local r = Profile.resolve("mizuki")
+    local p = assert(Profile.compile(r, {}))
+    local upper, lower = "Anger_____怒__L", "anger_____怒__L"
+    local up, alt = "up_____瞳_上", "瞳_上"
+    local saved = Profile.to_json(r, {}, "copy", "copy")
+    local H = require("ShapeKeySystem_Core.NameHash")
+    local known = H.table({upper, lower})
+    local index = Names.build_index(p.names, saved.aliases, saved.channels)
+    local hit = Names.match_part(index, {known[H.hash(upper)], known[H.hash(lower)], alt, up, "face." .. up .. "_LOD1"})
+    check(hit[1] and not hit[2] and not hit[3] and hit[4] and hit[4] == hit[5], "Mizuki: exact brow and one gaze key after save")
+    check(Names.match_part(index, {alt})[1] == hit[4], "Mizuki: fallback gaze")
+    check(Profile.match_count("mizuki", VRC_FACES.mizuki, Names) == 41 and #p.order == 40, "Mizuki: 40 driven, tongue manual")
+    local function pose(raw, yaw, pitch, full)
+        local ctx = {P = raw, A = {L = {yaw or 0, pitch or 0}}, fy = 25, fp = full or 20, V = {}}
+        local w = {}
+        for _, slot in ipairs(p.order) do
+            ctx.V[slot] = p.channels[slot].fn(ctx)
+            w[p.names[slot]] = ctx.V[slot]
+        end
+        return w
+    end
+    local function near(a, b) return math.abs(a - b) < 1e-6 end
+    local function closure(w, side)
+        return w["close_____まばたき__" .. side] + w["joy_____笑い__" .. side]
+            + 0.29 * w["narrow_____薄目__" .. side] + 0.105 * w["eyelid_lower_up_____下瞼_上__" .. side]
+    end
+    local w = pose({[1]=0.6, [2]=1, [5]=1, [6]=1, [109]=0.25, [110]=1, [15]=1, [17]=1})
+    check(near(closure(w, "L"), 0.6) and near(closure(w, "R"), 1) and w["joy_____笑い__R"] == 1
+          and w["close_____まばたき__R"] == 0 and w["narrow_____薄目__R"] == 0, "Mizuki: independent eyelid budgets")
+    check(near(w["down_____下__L"], 0.15) and w[upper] == 1, "Mizuki: angry brow offsets brow down")
+    check(pose({}, 0, 20)[up] == 1 and pose({}, 0, 20, 40)[up] == 0.5 and pose({}, 0, -20)["down_____瞳_下"] == 1
+          and pose({}, 25)["Left_____瞳_左"] == 1 and pose({}, -25)["right_____瞳_右"] == 1, "Mizuki: full gaze and custom pitch")
+    w = pose({[52]=0.6, [43]=0.5, [44]=0.5, [37]=0.8, [38]=0.4})
+    check(near(w["mouth_a_____あ"] + w["mouth_e_____え"] + w["mouth_o_____お"], 0.6)
+          and near(w["mouth_u_____う"], 0.2) and near(w["mouth_i_____い"], 0.08), "Mizuki: vowels share jaw opening")
+end
+
+
 -- VRChat avatar faces (real key lists from the "Body" mesh): coverage ranking picks the avatar's own profile
 local VRC_EXPECT = { airi = "airi", chocolat = "chocolat", plum = "chocolat", lime = "chocolat",
     kaguya = "kaguya", karin = "karin", kipfel = "kipfel", mafuyu = "mafuyu", maya = "maya",
     moko = "moko", nitco = "nitco", sairou = "sairou", milltina = "milltina", shinano = "shinano",
-    shinano_arkit = "arkit", manuka = "manuka", kumaly = "manuka", rindo = "manuka", selestia = "manuka", repi = "repi" }
+    shinano_arkit = "arkit", manuka = "manuka", kumaly = "manuka", rindo = "manuka", selestia = "manuka", repi = "repi", mizuki = "mizuki" }
 -- builtin endfield: its own mouth shapes plus the ARKit channels it does not override
 local ef = Profile.resolve("endfield")
 local efn = {}
