@@ -1,6 +1,10 @@
 {
   "schema": "sks.model_names/1",
   "models": {
+    "grace": {
+      "zh": "格蕾丝",
+      "en": "Grace"
+    },
     "leon": {
       "zh": "里昂",
       "en": "Leon"

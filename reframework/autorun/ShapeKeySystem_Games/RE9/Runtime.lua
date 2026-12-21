@@ -57,16 +57,14 @@ function R.scene()
     if memo.scene == nil then memo.scene = current_scene() or false end
     return memo.scene or nil
 end
--- 可驱动的玩家角色：里昂 cp_A000、格蕾丝 cp_A100（场景搜索按此顺序）
-R.ROOT_NAMES = {"cp_A000", "cp_A100"}
-local ROOT_NAME = {}
-for _, name in ipairs(R.ROOT_NAMES) do ROOT_NAME[name] = true end
-local function drawn(go) return call(go, "get_Valid") == true and call(go, "get_DrawSelf") == true end
--- 当前玩家是其中之一时，CharacterManager 的玩家上下文直接给出根对象，省去按名字搜索整个场景
-local function player_root()
-    local ok, manager = pcall(sdk.get_managed_singleton, "app.CharacterManager")
-    local go = ok and call(call(manager, "getPlayerContextRefFast"), "get_GameObject") or nil
-    if go and ROOT_NAME[call(go, "get_Name")] and drawn(go) then return go end
+R.ROOT_NAMES = {"cp_A000", "cp_A100", "cp_A110"}
+local players = {cp_A000 = "leon", cp_A100 = "grace", cp_A110 = "grace"}
+local function singleton(name)
+    local ok, manager = pcall(sdk.get_managed_singleton, "app." .. name)
+    if ok then return manager end
+end
+local function drawn(go)
+    return call(go, "get_Valid") == true and call(go, "get_DrawSelf") == true
 end
 -- 照相模式里原玩家被隐藏，屏幕上是 PlayerPhotoObject：按当前服装另建的一整套部件，直接挂在它下面。
 -- 第一个结果为 true 表示照相模式开着；副本还没建好时第二个结果为 nil，这时也不退回原玩家。
@@ -76,30 +74,120 @@ local function photo_root()
     local go = call(manager, "getPlayerGameObjectPhotoMode")
     return true, drawn(go) and go or nil
 end
-local function find_root(scene)
-    local started = os.clock()
-    local photo, go = false, nil
-    if not scene then photo, go = photo_root() end
-    if photo then
-        Perf.record("root_lookup", os.clock() - started)
-        return go and call(go, "get_Transform")
-    end
-    go = not scene and player_root() or nil
-    if not go then
-        scene = scene or R.scene()
-        for _, name in ipairs(R.ROOT_NAMES) do
-            local found = call(scene, "findGameObject(System.String)", name)
-            if drawn(found) then go = found; break end
+-- 过场的演员表可能只含隐藏的主控。绑定对象中有同名特效,用替身组件区分。
+local hints = {}
+local fake_type
+local puppet_models = {ch0100 = "leon", ch0200 = "grace"}
+local event_hints = {}
+local function timeline(manager, add)
+    local events = manager:get_field("_ActiveEvents")
+    local active = {}
+    fake_type = fake_type or sdk.typeof("app.TimelineEventActorFakeCharacter")
+    if not fake_type then return end
+    for i = 0, (call(events, "get_Count") or 0) - 1 do
+        local objects = call(call(events, "get_Item", i), "get_BindGameObjects")
+        if objects then
+            -- 一段过场会绑定上百个物体。只缓存候选下标,每次从当前数组取对象并核对组件。
+            local key = R.address(objects)
+            local slots = key and event_hints[key]
+            local array = objects:get_elements()
+            if not slots or slots.expires <= memo_token then
+                slots = {expires = memo_token + 30}
+                for index, go in pairs(array) do
+                    local name = call(go, "get_Name")
+                    if name and puppet_models[name:match("^(ch%d%d%d%d)_%d+$")] then
+                        slots[#slots + 1] = index
+                    end
+                end
+                table.sort(slots)
+            end
+            if key then active[key] = slots end
+            for _, index in ipairs(slots) do
+                local go = array[index]
+                local name = call(go, "get_Name")
+                local actor = name and puppet_models[name:match("^(ch%d%d%d%d)_%d+$")]
+                if actor and call(go, "get_Draw") and R.component(go, fake_type) then add(go, actor) end
+            end
         end
     end
+    event_hints = active
+end
+
+local function collect(scene)
+    local roots = {actors = {}}
+    local function add(go, actor)
+        if not drawn(go) then return end
+        local tr = call(go, "get_Transform")
+        local key = R.address(tr)
+        if key and not roots.actors[key] then
+            roots[#roots + 1] = tr
+            roots.actors[key] = actor or "photo"
+        end
+    end
+    if not scene then
+        local photo, copy = photo_root()
+        local manager = singleton("CharacterManager")
+        local player = call(call(manager, "getPlayerContextRefFast"), "get_GameObject")
+        local actor = players[call(player, "get_Name")]
+        if photo then add(copy, actor); return roots end
+        local view = call(singleton("GuiManager"), "get_FigureView")
+        if call(view, "get_Active") == true then
+            local item = call(singleton("DetailSearchManager"), "get_CurrentItem")
+            local root = call(call(item, "get_GameObject"), "get_Transform")
+            local child = call(root, "get_Child")
+            for _ = 1, 256 do
+                if not child then break end
+                local id = players[R.name(child)]
+                if id then add(call(child, "get_GameObject"), id) end
+                child = call(child, "get_Next")
+            end
+            return roots
+        end
+        local mediator = singleton("TimelineEventMediator")
+        roots.playing = call(mediator, "get_IsPlayingCutScene") == true
+        if actor and (not roots.playing or call(player, "get_Draw")) then add(player, actor) end
+        if roots.playing then
+            local ok, err = pcall(timeline, mediator, add)
+            if not ok and not R.timeline_error then log.warn("[SKS RE9] " .. tostring(err)) end
+            R.timeline_error = not ok
+        elseif next(event_hints) then
+            event_hints = {}
+        end
+        local npcs = call(manager, "get_NPCContextList")
+        for i = 0, (tonumber(call(npcs, "get_Count")) or 0) - 1 do
+            local go = call(call(npcs, "get_Item", i), "get_GameObject")
+            if call(go, "get_Name") == "cp_E800" and call(go, "get_Draw") then add(go, "leon") end
+        end
+        if roots.playing and actor and roots.actors[R.address(roots[1])] ~= actor then
+            for index, tr in ipairs(roots) do
+                if roots.actors[R.address(tr)] == actor then
+                    roots[1], roots[index] = tr, roots[1]
+                    break
+                end
+            end
+        end
+        if roots.playing or #roots > 0 then return roots end
+    end
+    scene = scene or R.scene()
+    for _, name in ipairs(R.ROOT_NAMES) do
+        add(call(scene, "findGameObject(System.String)", name), players[name])
+        if #roots > 0 then break end
+    end
+    return roots
+end
+
+function R.roots(scene)
+    if not scene and memo and memo.roots then return memo.roots end
+    local started = os.clock()
+    local roots = collect(scene)
     Perf.record("root_lookup", os.clock() - started)
-    return go and call(go, "get_Transform")
+    if not scene then
+        for key in pairs(hints) do if not roots.actors[key] then hints[key] = nil end end
+        if memo then memo.roots = roots end
+    end
+    return roots
 end
-function R.root(scene)
-    if scene or not memo then return find_root(scene) end
-    if memo.root == nil then memo.root = find_root() or false end
-    return memo.root or nil
-end
+function R.root(scene) return R.roots(scene)[1] end
 -- The face is the part the facial driver animates: a direct child named "10" with a skeleton.
 function R.is_face(tr)
     if R.name(tr) ~= R.FACE_PART then return false end
@@ -130,9 +218,8 @@ local function children(tr, visit)
 end
 
 -- 上次找到的面部在根节点子链中的位置；只存地址字符串与序号，每次仍重新取对象并核对
-local face_hint
 local function find_face(current, root_address)
-    local hint = face_hint
+    local hint = hints[root_address]
     if hint and hint.root == root_address then
         local child = call(current, "get_Child")
         for _ = 1, hint.index do child = call(child, "get_Next") end
@@ -142,13 +229,12 @@ local function find_face(current, root_address)
     children(current, function(child, i)
         if not face and R.is_face(child) then face, index = child, i end
     end)
-    face_hint = face and {root = root_address, index = index, face = R.address(face)} or nil
+    hints[root_address] = face and {root = root_address, index = index, face = R.address(face)} or nil
     return face
 end
 
-local function find_head()
+local function find_head(current)
     local scene = R.scene()
-    local current = R.root()
     if not current then return nil end
     local root_address = R.address(current)
     local face = find_face(current, root_address)
@@ -162,16 +248,36 @@ local function find_head()
         motion = motion, generation = generation, count = count}
 end
 -- 缓存窗口内各调用方共享同一结果，不得修改或跨回调保存
-function R.find(root)
-    local head
-    if not memo or memo.head == nil then
+local function head_at(roots, current)
+    local key = R.address(current)
+    if not key then return end
+    if roots[key] == nil then
         local started = os.clock()
-        head = find_head()
+        local head = find_head(current)
+        if head then head.actor = roots.actors[key] end
+        roots[key] = head or false
         Perf.record("face_lookup", os.clock() - started)
-        if memo then memo.head = head or false end
-    else head = memo.head or nil end
-    if not head or root and R.address(root) ~= head.root_address then return nil end
-    return head
+    end
+    return roots[key] or nil
+end
+
+-- 绑定只记录根地址和骨架身份。读写前从本次回调的在场列表重新取得对象。
+function R.find(root)
+    local roots = R.roots()
+    if root == nil then return head_at(roots, roots[1]) end
+    local key = type(root) == "string" and root or R.address(root)
+    for _, current in ipairs(roots) do
+        if R.address(current) == key then return head_at(roots, current) end
+    end
+end
+
+function R.for_face(face)
+    local roots = R.roots()
+    local key = R.address(face)
+    for _, current in ipairs(roots) do
+        local head = head_at(roots, current)
+        if head and R.address(head.face) == key then return head end
+    end
 end
 
 -- Every player part below the root that may carry custom keys; Core keeps those with channels.

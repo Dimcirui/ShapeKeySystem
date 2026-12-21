@@ -144,7 +144,7 @@ check(A.primary_root() == ROOT and #A.faces(ROOT) == 1 and A.faces(ROOT)[1] == F
     "the face is part 10; every part mesh except Shadow copies is a write target")
 check(A.part_id(FACE) == "ch0100_10_00" and A.part_id(PART40) == "ch0100_40_01", "part ids come from the mesh file")
 local model, slot = A.model_of("ch0100_40_01")
-check(model == "leon" and slot == "40" and A.model_of("ch0200_10_00") == nil, "parts belong to Leon by mesh number")
+check(model == "leon" and slot == "40" and A.model_of("ch0200_10_00") == "grace", "parts identify Leon and Grace by mesh number")
 check(not A.scene_search and A.rewrite_active_weights and A.strict_bounds, "strict bounds and active-weight rewrites enabled")
 check(not A.channel_writable(left) and not A.channel_writable("#FFFFFFFF"), "native and unresolved channels are protected")
 check(not A.channel_writable("renamed native", m, 0), "a renamed native index is protected by its actual hash")
@@ -430,5 +430,83 @@ dofile('tests_re9_bulk.lua')({check=check,Signals=Signals,R=R,Hash=Hash,poses=po
     SKS=SKS,ticks=ticks,near=near,refresh_channels=function()
         wc,length,mesh_id=#CHANNELS,#CHANNELS,mesh_id+1
     end})
+do
+    local api = ShapeKeySystemAPI
+    check(api.actor_of("ch0100_10_00") == "leon" and api.actor_of("ch0200_10_00") == "grace"
+        and api.actor_of("Character/ch/ch02/0250/40/00/ch0250_40_00.mesh") == "grace"
+        and api.actor_of("ch0900_10_00") == nil, "AVM head ids and paths resolve to separate actors")
+    local plain = sdk.get_managed_singleton
+    local function object(t) t.call = call; return t end
+    local other = object({get_address = function() return 110 end})
+    local face = object({get_address = function() return 120 end, get_Parent = function() return other end})
+    local other_motion = setmetatable({
+        get_address = function() return 2900 end,
+        getCalculatedLocalPosition = function() return {x = .26, y = 0, z = 0} end,
+    }, {__index = motion})
+    local head_go = make_go(face, "10", nil, other_motion, 119)
+    other_motion.get_GameObject = function() return head_go end
+    face.get_GameObject = function() return head_go end
+    local go = make_go(other, "cp_A100", nil, nil, 109)
+    go.get_Draw = function() return true end
+    other.get_GameObject = function() return go end
+    other.get_Child = function() return face end
+    local viewing, playing, partner = true, false, false
+    local view = object({get_Active = function() return viewing end})
+    local item = object({get_GameObject = function() return object({get_Transform = function()
+        return object({get_Child = function() return other end})
+    end}) end})
+    local npc = object({get_GameObject = function() return root_go end})
+    local list = object({get_Count = function() return partner and 1 or 0 end, get_Item = function() return npc end})
+    local player = object({get_GameObject = function() return partner and go or root_go end})
+    local event = object({get_BindGameObjects = function()
+        return {get_elements = function() return {go, go} end}
+    end})
+    local events = object({get_Count = function() return 1 end, get_Item = function() return event end})
+    local managers = {
+        ["app.GuiManager"] = object({get_FigureView = function() return view end}),
+        ["app.DetailSearchManager"] = object({get_CurrentItem = function() return item end}),
+        ["app.CharacterManager"] = object({getPlayerContextRefFast = function() if not viewing then return player end end,
+            get_NPCContextList = function() return list end}),
+        ["app.TimelineEventMediator"] = object({get_IsPlayingCutScene = function() return playing end,
+            get_field = function() return events end}),
+    }
+    sdk.get_managed_singleton = function(name) return managers[name] end
+    check(A.primary_root() == other and A.actor_of(face) == "grace" and not R.find(ROOT),
+        "a figure without a player excludes the old scene root")
+    viewing, playing = false, true
+    root_go.get_Draw = function() return true end
+    go.get_Name = function() return "ch0200_00" end
+    go.getComponent = function(_, t) if t == "app.TimelineEventActorFakeCharacter" then return go end end
+    A.cache_begin()
+    local extras = A.additional_faces()
+    check(A.primary_root() == ROOT and #extras == 1 and extras[1] == face and A.face_root(face) == other,
+        "timeline Grace and player Leon have independent roots")
+    local Actors = require("ShapeKeySystem_Core.Actors")
+    Actors.refresh(nil, true)
+    check(#Actors.list == 2 and Actors.player == "leon" and api.actor_of(face) == "grace",
+        "Core groups both characters and resolves the alternate face")
+    local handle = A.bind(face, {1})
+    local values = {}
+    A.read(handle, values, 1)
+    check(near(values[1], .26) and handle.root == "110", "other face samples its own Motion")
+    local sig = A.signature(other)
+    check(sig ~= A.signature(ROOT) and sig == A.signature(other), "signatures stay separate")
+    A.cache_end()
+    root_go.get_Draw = function() return false end
+    check(A.primary_root() == other and not R.find(ROOT), "a hidden player yields to the visible timeline actor")
+    root_go.get_Draw = function() return true end
+    playing = false
+    A.read(handle, values, 1)
+    check(A.signature(other) == "RE9 face unavailable" and handle.sources.eyeBlinkLeft == "head_unavailable",
+        "an absent actor cannot fall back to the player")
+    partner = true
+    go.get_Name = function() return "cp_A110" end
+    local name = root_go.get_Name
+    root_go.get_Name = function() return "cp_E800" end
+    Actors.refresh(nil, true)
+    check(A.primary_root() == other and A.additional_faces()[1] == FACE and Actors.player == "grace"
+        and api.actor_of(FACE) == "leon", "Grace and partner Leon appear as different people")
+    root_go.get_Name, sdk.get_managed_singleton = name, plain
+end
 print(string.format("RE9 %d assertions; FAILS: %d", assertions, failures))
 if failures > 0 then error("RE9 adapter tests failed") end

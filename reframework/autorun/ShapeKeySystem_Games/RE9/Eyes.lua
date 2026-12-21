@@ -12,17 +12,17 @@ function E.configure(data,active)
 end
 function E.bind(face)
     if not enabled then return{}end
-    local head=R.find()
+    local head=R.for_face(face)
     if not head or R.address(face)~=R.address(head.face)then return{}end
     local result={}
     for _,side in ipairs({'L','R'})do
-        if neutrals[side]then result[side]={side=side,identity=head.identity,cache={}}end
+        if neutrals[side]then result[side]={side=side,root=head.root_address,identity=head.identity,cache={}}end
     end
     return result
 end
 function E.angles(handle)
     if type(handle)~='table'then return end
-    local head=R.find()
+    local head=R.find(handle.root)
     local side=handle.side
     if not head or head.identity~=handle.identity or not enabled or not neutrals[side]then return end
     local neutral=neutrals[side]

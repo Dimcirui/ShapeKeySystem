@@ -1150,7 +1150,7 @@
   "RE9 未配置该表情输入": "RE9 has no source configured for this expression input",
   "RE9 原生通道表无效": "RE9 native channel table is invalid",
   "RE9 面部来源表无效": "RE9 face source table is invalid",
-  "里昂面部尚未就绪": "Leon's face is not ready yet",
+  "角色面部尚未就绪": "Character face is not ready yet",
   "RE9 扩展表情不能覆盖基础输入": "RE9 extended expressions cannot override the basic inputs",
   "RE9 原生通道名称无效": "RE9 native channel name is invalid",
   "RE9 原生表情来源无效：%s": "RE9 native expression source is invalid: %s",
