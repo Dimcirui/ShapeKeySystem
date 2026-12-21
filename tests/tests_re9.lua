@@ -205,6 +205,22 @@ mirrored = false; CLIP[right] = nil; A.read(h, P, 1)
 check(P[1] == 0 and near(P[2], .6) and h.sources.eyeBlinkLeft == "unavailable",
     "a native neither the joints nor the clips have contributes zero without disabling the others")
 removed[left] = nil; CLIP = {}
+do
+    local key, scans, old = "first", 0, R.parts_signature
+    sks_native = {part_key = function(addr) if addr == 10 then return key end end}
+    R.parts_signature = function(...) scans = scans + 1; return old(...) end
+    local before = A.signature(ROOT)
+    for _ = 1, A.FULL_SIGNATURE_CHECK do A.signature(ROOT) end
+    check(scans == 1, "unchanged part tree skips the full Lua scan")
+    key, CH40[5] = "second", "Added"
+    for _ = 1, A.FULL_SIGNATURE_CHECK do A.signature(ROOT) end
+    check(scans == 2 and A.signature(ROOT) ~= before, "changed tree refreshes channel layout")
+    sks_native.part_key = function() error("read failed") end
+    CH40[5] = nil
+    for _ = 1, A.FULL_SIGNATURE_CHECK do A.signature(ROOT) end
+    check(scans == 3 and A.signature(ROOT) == before, "tree read failure falls back to Lua")
+    R.parts_signature, sks_native = old, nil
+end
 local original_signature = A.signature(ROOT)
 generation = 2; A.read(h, P, 1)
 check(P[1] == 0 and P[3] == 0 and A.signature(ROOT) ~= original_signature,
@@ -386,6 +402,29 @@ ok, _, msg = SKS.call("set_sculpt_key", {name = "BodyKey", value = .5}); ticks(1
 check(ok and near(WEIGHTS40[3], .5), "a sculpt key on part 40 is written: " .. tostring(msg))
 WEIGHTS40[3] = 0; ticks(1)
 check(near(WEIGHTS40[3], .5), "the sculpt value survives per-frame engine clearing")
+do
+    local writer = require("ShapeKeySystem_Core.Writer")
+    local calls, address, count, first, second = 0
+    sks_native = {write_weights = function(mesh, indices, values, n)
+        calls, address, count = calls + 1, mesh, n
+        first, second = indices[1], indices[2]
+        return n
+    end}
+    local batch = writer.begin_batch(m)
+    check(not writer.set_weight(m, 0, .5, left, batch)
+        and not writer.set_weight(m, #CHANNELS, .5, "jawOpen", batch), "native batch rejects protected and invalid slots")
+    writer.set_weight(m, 4, .4, "eyeBlinkLeft", batch)
+    writer.set_weight(m, 5, .6, "eyeBlinkRight", batch)
+    writer.flush(batch)
+    check(calls == 1 and address == mesh_id and count == 2 and first == 4 and second == 5,
+        "two custom keys share one native write")
+    sks_native.write_weights = function() error("unavailable") end
+    batch = writer.begin_batch(m40)
+    writer.set_weight(m40, 3, .25, "BodyKey", batch)
+    writer.flush(batch)
+    check(near(WEIGHTS40[3], .25), "failed native batch falls back to the Lua writer")
+    sks_native = nil
+end
 check(not ShapeKeySystemAPI.set("test", left, 1), "public API cannot target a native name")
 local before = #writes
 active = false; ticks(1)
@@ -540,6 +579,32 @@ do
     Actors.refresh(nil, true)
     check(A.primary_root() == other and A.additional_faces()[1] == FACE and Actors.player == "grace"
         and api.actor_of(FACE) == "leon", "Grace and partner Leon appear as different people")
+    local revision, reads, slot, shown = 1, 0, 1, true
+    list.get_address = function() return 101 end
+    list.get_field = function(_, field) if field == "_version" then return revision end end
+    list.get_Count = function() return 4 end
+    list.get_Item = function(_, i)
+        reads = reads + 1
+        return i == slot and npc or player
+    end
+    root_go.get_Draw = function() return shown end
+    local function partners()
+        A.cache_begin()
+        local faces = A.additional_faces()
+        A.cache_end()
+        return #faces
+    end
+    check(partners() == 1 and reads == 4, "new list scans NPCs")
+    shown = false
+    check(partners() == 0 and reads == 5, "stable list rechecks only the partner and notices hiding")
+    slot, revision, shown = 2, 2, true
+    check(partners() == 1 and reads == 9, "same-size list revision updates the partner slot")
+    slot = nil
+    check(partners() == 0, "a stale slot cannot retain Leon")
+    slot = 3
+    local perf = require("ShapeKeySystem_Core.Perf")
+    perf.frame = perf.frame + 15
+    check(partners() == 1, "in-place replacement is discovered on periodic refresh")
     root_go.get_Name, sdk.get_managed_singleton = name, plain
 end
 print(string.format("RE9 %d assertions; FAILS: %d", assertions, failures))
