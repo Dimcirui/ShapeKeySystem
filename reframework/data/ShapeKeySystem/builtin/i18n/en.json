@@ -1240,6 +1240,7 @@
   "提醒更新过旧的 REFramework": "Warns about an outdated REFramework",
   "REFramework 菜单里可以弹出可视化界面": "The panel can be opened from the REFramework menu",
   "RE4R 新增持械、武器类型和合成条件，每帧开销大幅降低": "RE4R: weapon-raised, held-weapon and merged conditions; much lower per-frame cost",
+  "RE9 支持识别模型鉴赏、过场和同行角色，降低每帧开销": "RE9 recognizes characters in the model viewer, cutscenes and companion roles with lower per-frame overhead",
   "安装的文件较多时，游戏启动和重载脚本更快": "Faster game start and script reload when many files are installed",
   "新增终末地表情配置；荒野场景 NPC 使用自动表情，卡顿和每帧开销降低": "Adds an Endfield expression profile. Scene NPCs in Wilds use automatic expressions, with less stutter and lower per-frame cost.",
   "RE4R 减少角色搜索时的卡顿，条件表情可关联捏脸键组选项": "Less stutter when searching for characters in RE4R. Conditional expressions can use sculpt key group options.",

@@ -7,10 +7,11 @@
 local V = {}
 
 V.name = "ShapeKeySystem"
-V.number = "1.28.1"
+V.number = "1.29.0"
 V.author = "Dimcirui, MK, funnyguyz, Kevin, Motoka, Moon"
 
 V.history = {
+    { version = "1.29.0", notes = "RE9 支持识别模型鉴赏、过场和同行角色，降低每帧开销" },
     { version = "1.28.1", notes = "安装的文件较多时，游戏启动和重载脚本更快" },
     { version = "1.28.0", notes = "新增终末地表情配置；荒野场景 NPC 使用自动表情，卡顿和每帧开销降低" },
     { version = "1.27.0", notes = "RE4R 减少角色搜索时的卡顿，条件表情可关联捏脸键组选项" },
