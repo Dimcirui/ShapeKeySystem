@@ -943,7 +943,72 @@ static int l_tap_weights(lua_State *L)
     return 1;
 }
 
-/* layout_walk(root, head, {anchor, step count, steps..., transform, mesh, ...}) -> true when every
+/* RE9 的部件过滤取决于节点名和网格路径。整棵树的键相同时才沿用 Lua 的过滤结果。
+   键只做字节比较，里面的地址不用于取得对象。读取失败时交回 Lua 遍历。 */
+static bool append_text(luaL_Buffer *b, void *str)
+{
+    if (!managed(str)) return false;
+    const char *p = (const char *)str + 0x10;
+    int32_t n;
+    memcpy(&n, p, sizeof(n));
+    if (n < 0 || n > 1024) return false;
+    luaL_addlstring(b, p, sizeof(n) + n * sizeof(uint16_t));
+    return true;
+}
+
+static REFrameworkMethodHandle node_name, channel_names;
+
+static bool part_key_walk(luaL_Buffer *b, void *tr, int depth, int *left)
+{
+    if (--*left < 0) return false;
+    Ret r;
+    if (!call0(SM.game_object, tr, &r) || !r.ptr) return false;
+    void *go = r.ptr;
+    if (!call0(node_name, go, &r) || !append_text(b, r.ptr)) return false;
+    void *args[] = { SM.mesh_type };
+    if (!call(SM.get_component, go, args, 1, &r)) return false;
+    void *mesh = r.ptr;
+    luaL_addchar(b, (char)depth);
+    luaL_addlstring(b, (const char *)&tr, sizeof(tr));
+    luaL_addlstring(b, (const char *)&mesh, sizeof(mesh));
+    if (mesh) {
+        if (!call0(MM.channels, mesh, &r)) return false;
+        uint32_t channels = r.dword;
+        luaL_addlstring(b, (const char *)&channels, sizeof(channels));
+        if (channels) {
+            if (!call0(channel_names, mesh, &r) || !r.ptr) return false;
+            luaL_addlstring(b, (const char *)&r.ptr, sizeof(r.ptr));
+        }
+        if (!call0(SM.get_mesh, mesh, &r)) return false;
+        luaL_addchar(b, r.ptr != NULL);
+        if (r.ptr && (!call0(SM.resource_path, r.ptr, &r) || !append_text(b, r.ptr))) return false;
+    }
+    if (depth == 8) return true;
+    if (!call0(RM.child, tr, &r)) return false;
+    for (void *child = r.ptr; child; child = r.ptr) {
+        if (!part_key_walk(b, child, depth + 1, left) || !call0(RM.next, child, &r)) return false;
+    }
+    return true;
+}
+
+static int l_part_key(lua_State *L)
+{
+    void *root = (void *)check_address(L, 1);
+    if (!managed(root) || resolve_mesh_methods() != 1 || resolve_scene_methods() != 1 ||
+        resolve_read_methods() != 1) return 0;
+    REFrameworkTDBHandle tdb = sdk->functions->get_tdb();
+    if (!node_name) node_name = sdk->tdb->find_method(tdb, "via.GameObject", "get_Name");
+    if (!channel_names) channel_names = sdk->tdb->find_method(tdb, "via.render.Mesh", "get_ChannelNameHash");
+    if (!node_name || !channel_names) return 0;
+    int left = 256;
+    luaL_Buffer b;
+    luaL_buffinit(L, &b);
+    bool ok = part_key_walk(&b, root, 0, &left);
+    luaL_pushresult(&b);
+    return ok ? 1 : 0;
+}
+
+/* layout_walk(root, head, {anchor, step count, steps..., transform, mesh, ...}, reuse_siblings?) -> true when every
    route still reaches the same transform and mesh (anchor 1 = head, 0 = root) | false | nil, error */
 static int l_layout_walk(lua_State *L)
 {
@@ -954,6 +1019,10 @@ static int l_layout_walk(lua_State *L)
         lua_pushnil(L); lua_pushstring(L, "transform methods missing"); return 2;
     }
     lua_Integer len = luaL_len(L, 3), at = 1;
+    /* 同一父节点下的路径按子节点顺序排列。仅在这次调用内复用已经走过的前缀。 */
+    bool reuse = lua_toboolean(L, 4);
+    void *parent[8] = {0}, *cursor[8] = {0};
+    lua_Integer slot[8] = {0};
 #define NEXT_VALUE(out) do { lua_rawgeti(L, 3, at++); out = lua_tointeger(L, -1); lua_pop(L, 1); } while (0)
     while (at <= len) {
         lua_Integer anchor, steps, want_transform, want_mesh;
@@ -964,8 +1033,16 @@ static int l_layout_walk(lua_State *L)
             lua_Integer index;
             NEXT_VALUE(index);
             Ret r;
-            if (!tr || !call0(RM.child, tr, &r)) tr = NULL; else tr = r.ptr;
-            for (lua_Integer k = 0; tr && k < index; ++k) tr = call0(RM.next, tr, &r) ? r.ptr : NULL;
+            void *base = tr;
+            lua_Integer k = 0;
+            if (reuse && s < 8 && tr && parent[s] == tr && slot[s] <= index) {
+                tr = cursor[s];
+                k = slot[s];
+            } else {
+                tr = call0(RM.child, tr, &r) ? r.ptr : NULL;
+            }
+            for (; tr && k < index; ++k) tr = call0(RM.next, tr, &r) ? r.ptr : NULL;
+            if (s < 8) { parent[s] = base; slot[s] = index; cursor[s] = tr; }
         }
         NEXT_VALUE(want_transform);
         NEXT_VALUE(want_mesh);
@@ -1047,6 +1124,7 @@ static void sks_register(lua_State *L)
         { "pose_free", l_pose_free }, { "pose_read", l_pose_read }, { "write_weights", l_write_weights },
         { "motion_meshes", l_motion_meshes }, { "motion_joints", l_motion_joints }, { "motion_curves", l_motion_curves },
         { "joint_poses", l_joint_poses }, { "joint_positions", l_joint_positions }, { "tap_weights", l_tap_weights }, { "layout_walk", l_layout_walk },
+        { "part_key", l_part_key },
         { "now", l_now }, { "joint_read", l_joint_read }, { "child_key", l_child_key }, { "joint_z", l_joint_z },
         { NULL, NULL } };
     lua_newtable(L);

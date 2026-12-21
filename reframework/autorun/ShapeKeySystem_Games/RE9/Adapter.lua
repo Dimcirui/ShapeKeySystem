@@ -9,7 +9,7 @@ local Input = require("ShapeKeySystem_Games.RE9.Input")
 local Eyes = require('ShapeKeySystem_Games.RE9.Eyes')
 local A = {id = "re9", name = "Resident Evil Requiem", strict_bounds = true, hash_names = true,
     hash_item_only = true, rewrite_active_weights = true, scene_search = false, scoped_bindings = true,
-    active_sculpt = true, batch_weights = true,
+    active_sculpt = true, batch_weights = true, native_write = true,
     terms = {primary = "主角色", part = "部件"}, raw = Signals.raw, read = Signals.read,
     channel_writable = Signals.writable, write_context = Signals.write_context,
     native_snapshot = Signals.snapshot, input = Input}
@@ -114,16 +114,25 @@ function A.signature(root)
     if c and c.identity == h.identity then
         if token and c.token == token then return c.signature end
         c.checks = c.checks + 1
-        if c.layout and c.checks % A.FULL_SIGNATURE_CHECK ~= 0 and R.routes_valid(h.root, c.layout) then
-            c.token = token
-            return c.signature
+        if c.layout then
+            local same
+            if c.checks % A.FULL_SIGNATURE_CHECK == 0 then
+                same = c.key and R.part_key(h.root) == c.key
+            else
+                same = R.routes_valid(h.root, c.layout)
+            end
+            if same then
+                c.token = token
+                return c.signature
+            end
         end
     end
+    local key = R.part_key(h.root)
     local parts, layout = R.parts_signature(h.root)
     local live = R.roots().actors
     for key in pairs(signature_cache) do if not live[key] then signature_cache[key] = nil end end
     signature_cache[h.root_address] = {identity = h.identity, signature = h.identity .. "#" .. parts, layout = layout,
-        checks = 0, token = token}
+        checks = 0, token = token, key = key}
     return signature_cache[h.root_address].signature
 end
 -- 部件变化由每帧签名检查发现并触发重扫，定期扫描只比对签名

@@ -38,10 +38,22 @@ end
 function R.integer(value, cap)
     return type(value) == "number" and value >= 0 and value <= cap and value % 1 == 0
 end
-function R.component(go, kind) return call(go, "getComponent(System.Type)", kind) end
-function R.mesh(tr) return R.component(call(tr, "get_GameObject"), mesh_type) end
-function R.motion(tr) return R.component(call(tr, "get_GameObject"), motion_type) end
-function R.name(tr) return call(call(tr, "get_GameObject"), "get_Name") end
+-- 遍历部件树时反复调用相同方法。只缓存方法定义，节点和组件每次从当前树取得。
+local function accessor(type_name, name)
+    local def = sdk.find_type_definition(type_name)
+    local method = def and def:get_method(name)
+    if not method then return function(obj, ...) return call(obj, name, ...) end end
+    local invoke = method.call
+    return function(obj, ...)
+        if not obj then return end
+        local ok, value = pcall(invoke, method, obj, ...)
+        if ok then return value end
+    end
+end
+local first_child, next_child, owner, go_name
+function R.mesh(tr) return R.component(owner(tr), mesh_type) end
+function R.motion(tr) return R.component(owner(tr), motion_type) end
+function R.name(tr) return go_name(owner(tr)) end
 function R.path(mesh)
     local path = call(call(mesh, "getMesh"), "get_ResourcePath")
     return type(path) == "string" and path:gsub("\\", "/"):lower():gsub("^@?/?", ""):gsub("%.mesh%.%d+$", ".mesh") or ""
@@ -94,7 +106,7 @@ local function timeline(manager, add)
             if not slots or slots.expires <= memo_token then
                 slots = {expires = memo_token + 30}
                 for index, go in pairs(array) do
-                    local name = call(go, "get_Name")
+                    local name = go_name(go)
                     if name and puppet_models[name:match("^(ch%d%d%d%d)_%d+$")] then
                         slots[#slots + 1] = index
                     end
@@ -104,13 +116,41 @@ local function timeline(manager, add)
             if key then active[key] = slots end
             for _, index in ipairs(slots) do
                 local go = array[index]
-                local name = call(go, "get_Name")
+                local name = go_name(go)
                 local actor = name and puppet_models[name:match("^(ch%d%d%d%d)_%d+$")]
                 if actor and call(go, "get_Draw") and R.component(go, fake_type) then add(go, actor) end
             end
         end
     end
     event_hints = active
+end
+
+-- NPC 列表的版本不随角色显隐变化。只记里昂的下标，每次重取对象并检查名字和可见性。
+local npc_hint
+local function collect_partner(list, add)
+    local count = tonumber(call(list, "get_Count")) or 0
+    if count == 0 then npc_hint = nil; return end
+    local address = raw_address(list)
+    local ok, version = pcall(list.get_field, list, "_version")
+    local cacheable = memo and address and ok and type(version) == "number"
+    local function inspect(i)
+        local go = call(call(list, "get_Item", i), "get_GameObject")
+        if go_name(go) ~= "cp_E800" then return false end
+        if call(go, "get_Draw") then add(go, "leon") end
+        return true
+    end
+    local hint = npc_hint
+    if cacheable and hint and hint.address == address and hint.version == version and hint.count == count
+        and Perf.frame - hint.frame < 15 then
+        local valid = true
+        for _, i in ipairs(hint) do if not inspect(i) then valid = false; break end end
+        if valid then return end
+    end
+    hint = {address = address, version = version, count = count, frame = Perf.frame}
+    for i = 0, count - 1 do
+        if inspect(i) then hint[#hint + 1] = i end
+    end
+    npc_hint = cacheable and hint or nil
 end
 
 local function collect(scene)
@@ -139,7 +179,7 @@ local function collect(scene)
                 if not child then break end
                 local id = players[R.name(child)]
                 if id then add(call(child, "get_GameObject"), id) end
-                child = call(child, "get_Next")
+                child = next_child(child)
             end
             return roots
         end
@@ -153,11 +193,7 @@ local function collect(scene)
         elseif next(event_hints) then
             event_hints = {}
         end
-        local npcs = call(manager, "get_NPCContextList")
-        for i = 0, (tonumber(call(npcs, "get_Count")) or 0) - 1 do
-            local go = call(call(npcs, "get_Item", i), "get_GameObject")
-            if call(go, "get_Name") == "cp_E800" and call(go, "get_Draw") then add(go, "leon") end
-        end
+        collect_partner(call(manager, "get_NPCContextList"), add)
         if roots.playing and actor and roots.actors[R.address(roots[1])] ~= actor then
             for index, tr in ipairs(roots) do
                 if roots.actors[R.address(tr)] == actor then
@@ -178,9 +214,9 @@ end
 
 function R.roots(scene)
     if not scene and memo and memo.roots then return memo.roots end
-    local started = os.clock()
+    local started = Perf.clock()
     local roots = collect(scene)
-    Perf.record("root_lookup", os.clock() - started)
+    Perf.record("root_lookup", Perf.clock() - started)
     if not scene then
         for key in pairs(hints) do if not roots.actors[key] then hints[key] = nil end end
         if memo then memo.roots = roots end
@@ -213,13 +249,13 @@ end
 
 -- visit(child, index): index counts from 0 along the sibling chain
 local function children(tr, visit)
-    local child, seen, n = call(tr, "get_Child"), {}, 0
+    local child, seen, n = first_child(tr), {}, 0
     while child and n < 256 do
         local id = R.address(child)
         if not id or seen[id] then break end
         seen[id], n = true, n + 1
         visit(child, n - 1)
-        child = call(child, "get_Next")
+        child = next_child(child)
     end
 end
 
@@ -227,9 +263,13 @@ end
 local function find_face(current, root_address)
     local hint = hints[root_address]
     if hint and hint.root == root_address then
-        local child = call(current, "get_Child")
-        for _ = 1, hint.index do child = call(child, "get_Next") end
-        if child and R.address(child) == hint.face and R.is_face(child) then return child end
+        local child = first_child(current)
+        for _ = 1, hint.index do child = next_child(child) end
+        if child and R.address(child) == hint.face and R.name(child) == R.FACE_PART then
+            local motion = R.motion(child)
+            local count = call(motion, "get_JointCount")
+            if R.integer(count, 8192) and count > 0 then return child, motion, count end
+        end
     end
     local face, index
     children(current, function(child, i)
@@ -243,11 +283,12 @@ local function find_head(current)
     local scene = R.scene()
     if not current then return nil end
     local root_address = R.address(current)
-    local face = find_face(current, root_address)
+    local face, motion, count = find_face(current, root_address)
     if not face then return nil end
-    local motion = R.motion(face)
-    local generation, count = call(motion, "get_SkeletonConstructCount"), call(motion, "get_JointCount")
-    if not R.integer(generation, 0xFFFFFFFF) or not R.integer(count, 8192) then return nil end
+    motion = motion or R.motion(face)
+    count = count or call(motion, "get_JointCount")
+    local generation = call(motion, "get_SkeletonConstructCount")
+    if not R.integer(generation, 0xFFFFFFFF) or not R.integer(count, 8192) or count == 0 then return nil end
     local id = table.concat({R.address(scene), root_address, R.address(face), R.address(motion),
         tostring(generation), tostring(count)}, ":")
     return {root = current, face = face, identity = id, root_address = root_address,
@@ -258,11 +299,11 @@ local function head_at(roots, current)
     local key = R.address(current)
     if not key then return end
     if roots[key] == nil then
-        local started = os.clock()
+        local started = Perf.clock()
         local head = find_head(current)
         if head then head.actor = roots.actors[key] end
         roots[key] = head or false
-        Perf.record("face_lookup", os.clock() - started)
+        Perf.record("face_lookup", Perf.clock() - started)
     end
     return roots[key] or nil
 end
@@ -293,8 +334,8 @@ function R.parts(root)
     local function visit(tr, depth)
         if depth > 8 or visited >= 256 then return end
         visited = visited + 1
-        local go = call(tr, "get_GameObject")
-        if EXCLUDED[call(go, "get_Name")] then return end
+        local go = owner(tr)
+        if EXCLUDED[go_name(go)] then return end
         if depth > 0 then
             local mesh = R.component(go, mesh_type)
             if mesh and not R.path(mesh):match("^character/wp/") then
@@ -337,6 +378,16 @@ function R.parts_signature(root)
     return table.concat(out, "|"), layout
 end
 
+-- 只在定期复查时比较整棵树。旧版插件和读取失败均沿用 Lua 扫描。
+function R.part_key(root)
+    local native = rawget(_G, "sks_native")
+    if type(native) ~= "table" or type(native.part_key) ~= "function" then return nil end
+    local addr = raw_address(root)
+    if not addr then return nil end
+    local ok, key = pcall(native.part_key, addr)
+    if ok and type(key) == "string" and #key > 0 then return key end
+end
+
 -- Whether every route still reaches the same transform and mesh. Channel counts and name lists are
 -- left to the full signature; writes check their own bounds in between.
 function R.routes_valid(root, layout)
@@ -356,7 +407,7 @@ function R.routes_valid(root, layout)
             end
             layout.native = flat
         end
-        local ok, same = pcall(native.layout_walk, root_address, 0, flat)
+        local ok, same = pcall(native.layout_walk, root_address, 0, flat, true)
         if ok and type(same) == "boolean" then return same end
     end
     -- routes sharing a parent walk its sibling chain once: {[index] = node, last = highest index, route}
@@ -377,11 +428,11 @@ function R.routes_valid(root, layout)
     local function walk(tr, node)
         local route = node.route
         if route and (raw_address(tr) ~= route.transform or raw_address(R.mesh(tr)) ~= route.mesh) then return false end
-        local child = node.last >= 0 and call(tr, "get_Child") or nil
+        local child = node.last >= 0 and first_child(tr) or nil
         for index = 0, node.last do
             if not child then return false end
             if node[index] and not walk(child, node[index]) then return false end
-            if index < node.last then child = call(child, "get_Next") end
+            if index < node.last then child = next_child(child) end
         end
         return true
     end
@@ -389,6 +440,11 @@ function R.routes_valid(root, layout)
 end
 
 function R.init()
+    first_child = accessor("via.Transform", "get_Child")
+    next_child = accessor("via.Transform", "get_Next")
+    owner = accessor("via.Component", "get_GameObject")
+    go_name = accessor("via.GameObject", "get_Name")
+    R.component = accessor("via.GameObject", "getComponent(System.Type)")
     scene_type = sdk.find_type_definition("via.SceneManager")
     if not scene_type or not sdk.find_type_definition("via.render.Mesh")
         or not sdk.find_type_definition("via.motion.Motion") then return false, "RE9 场景或网格类型不可用" end
