@@ -99,7 +99,8 @@ end
 
 -- One write batch reads the bounds and the hash array once; it never outlives the callback.
 function S.write_context(mesh)
-    local cn = R.bounds(mesh)
+    -- Scene 在 prepare_parts 之前用这份表识别自定义键。实际写入另受 Writer.limit 限制。
+    local cn = R.channel_layout(mesh)
     return {count = cn or false, hashes = cn and R.call(mesh, "get_ChannelNameHash")}
 end
 
@@ -121,8 +122,8 @@ function S.writable(name, mesh, index, context)
 end
 
 function S.bind(face, requested)
-    local head = R.find()
-    local h = {keys = requested, identity = head and head.identity, status = {}, motion_cache = {}}
+    local head = R.for_face(face)
+    local h = {keys = requested, root = head and head.root_address, identity = head and head.identity, status = {}, motion_cache = {}}
     if not head or R.address(face) ~= R.address(head.face) then h.identity = nil; return h, 0 end
     return h, #requested
 end
@@ -173,7 +174,7 @@ local function native_reader(h, open_motion)
 end
 
 function S.read(h, P, inv_full, diagnostic)
-    local head = R.find()
+    local head = h.identity and R.find(h.root)
     local valid = head and h.identity ~= nil and head.identity == h.identity
     local values, observed, frame = {}, {}, {}
     local motion_context,motion_error
@@ -252,8 +253,10 @@ function S.read(h, P, inv_full, diagnostic)
 end
 
 function S.snapshot(context)
-    local head = R.find()
-    if not head then return nil, "里昂面部尚未就绪" end
+    local face = type(context) == "table" and context.face
+    local head
+    if face then head = R.for_face(face) else head = R.find() end
+    if not head then return nil, "角色面部尚未就绪" end
     local requested={}
     for key,label in ipairs(labels)do
         if S.raw.parse(label)and(not label:match('^re9%.native%.')or type(context)=='table'and context.include_native_outputs)then

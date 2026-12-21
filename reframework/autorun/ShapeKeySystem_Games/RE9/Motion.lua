@@ -22,7 +22,7 @@ local function vector(value,n)
     return p
 end
 local function resolve(head)
-    local current=R.find()
+    local current=R.find(head.root_address)
     if not current or current.identity~=head.identity then return nil,'head_changed' end
     local go=R.call(current.face,'get_GameObject')
     local motion=current.motion
@@ -98,7 +98,7 @@ function M.read(c,name,neutral,diagnostic,neutral_position)
 end
 -- The head must still be the one opened and its skeleton must not have been rebuilt meanwhile.
 function M.finish(c)
-    local current=R.find()
+    local current=R.find(c.head.root_address)
     return current~=nil and current.identity==c.head.identity
         and R.call(c.motion,'get_SkeletonConstructCount')==c.generation
         and R.call(c.motion,'get_JointCount')==c.count
