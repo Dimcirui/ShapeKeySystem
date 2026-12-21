@@ -99,7 +99,8 @@ end
 
 -- One write batch reads the bounds and the hash array once; it never outlives the callback.
 function S.write_context(mesh)
-    local cn = R.bounds(mesh)
+    -- Scene 在 prepare_parts 之前用这份表识别自定义键。实际写入另受 Writer.limit 限制。
+    local cn = R.channel_layout(mesh)
     return {count = cn or false, hashes = cn and R.call(mesh, "get_ChannelNameHash")}
 end
 

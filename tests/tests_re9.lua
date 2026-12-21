@@ -36,7 +36,12 @@ for k, v in pairs(m) do m40[k] = v end
 CH40, WEIGHTS40 = {"eyeBlinkLeft", "eyeBlinkRight", "jawOpen", "BodyKey"}, {}
 m40.get_address = function() return 4000 end
 m40.get_BlendShapeChannelNum = function() return #CH40 end
-m40.get_BlendShapeChannelWeightCount = function() return #CH40 end
+local body_count, preparations = 0, 0
+m40.get_BlendShapeChannelWeightCount = function() return body_count end
+m40.set_BlendShapeChannelWeightCount = function(_, n)
+    preparations = preparations + 1
+    body_count = n
+end
 m40.get_ChannelWeightList = function() return {call = call, get_Length = function() return #CH40 end} end
 m40.getMesh = function() return {call = call, get_ResourcePath = function() return "character/ch/ch01/0100/40/01/ch0100_40_01.mesh" end} end
 m40.get_ChannelNameHash = function()
@@ -44,6 +49,7 @@ m40.get_ChannelNameHash = function()
 end
 m40.setBlendShapeChannelWeightParam = function(_, i, w)
     if math.type(w) ~= "float" then INT_WRITES = (INT_WRITES or 0) + 1 end
+    assert(i < body_count, "body write before initialization")
     writes[#writes + 1] = {i, w, "40"}; WEIGHTS40[i] = w
 end
 m40.getBlendShapeChannelWeightParam = function(_, i) return WEIGHTS40[i] or 0 end
@@ -336,7 +342,35 @@ check(ok, "minimal automatic profile is available: " .. tostring(msg))
 SKS.call("set_smoothing", {value = 0})
 local function ticks(n) for _ = 1, n do CB.tick() end end
 NATIVE[left] = .8
+do
+    local body = {mesh = m40, id = "ch0100_40_01", n = #CH40, names = CH40, has_writable = true}
+    local function prepare() A.prepare_parts({body}) end
+    local original = m40.get_ChannelWeightList
+    m40.get_ChannelWeightList = function() return {call = call, get_Length = function() return #CH40 - 1 end} end
+    prepare()
+    m40.get_ChannelWeightList = original
+    body_count = 1
+    prepare()
+    body_count = 0
+    body.has_writable = false
+    prepare()
+    body.has_writable, body.names = true, {"unknown", left}
+    prepare()
+    body.names, body.n = CH40, #CH40 + 1
+    prepare()
+    body.n = #CH40
+    local released = m40.get_BlendShapeReleasedBuffers
+    m40.get_BlendShapeReleasedBuffers = function() return true end
+    prepare()
+    m40.get_BlendShapeReleasedBuffers = released
+    check(preparations == 0, "no resize for short lists, partial counts, protected, stale or released parts")
+    local writer = require("ShapeKeySystem_Core.Writer")
+    check(not writer.set_weight(m40, 3, .5, "BodyKey", writer.begin_batch(m40)),
+        "zero-count scan candidates are not writable")
+end
+check(body_count == 0 and not A.channel_writable("BodyKey", m40, 3), "no direct write before body initialization")
 ticks(100)
+check(body_count == #CH40 and preparations == 1, "first scan initializes the body once")
 check(#SKS.state.scene.rigs == 1 and #SKS.state.scene.parts == 2, "Core scans one rig with the head and part 40")
 check(near(WEIGHTS[4], .8) and near(WEIGHTS[5], .6) and near(WEIGHTS[6], .09),
     "native values drive the custom keys on the head mesh")

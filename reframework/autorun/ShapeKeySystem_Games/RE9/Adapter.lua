@@ -39,6 +39,31 @@ function A.parts(root, face)
     if not h or face and R.address(face) ~= R.address(h.face) then return {} end
     return R.parts(h.root)
 end
+-- 只初始化已有完整权重列表且能匹配自定义键的部件。定期重扫可能沿用旧的部件表,
+-- 所以在调用 setter 前还要核对当前网格的通道数和名字哈希。
+function A.prepare_parts(parts)
+    for _, part in ipairs(parts) do
+        if part.has_writable and part.names then
+            local mesh = part.mesh
+            local n, count = R.channel_layout(mesh)
+            if n == part.n and count == 0 then
+                local context = Signals.write_context(mesh)
+                for index, name in ipairs(part.names) do
+                    if context.count == n and Signals.writable(name, mesh, index - 1, context) then
+                        local ok, err = pcall(mesh.call, mesh, "set_BlendShapeChannelWeightCount", n)
+                        local after = R.call(mesh, "get_BlendShapeChannelWeightCount")
+                        if not ok or after ~= n then
+                            log.warn("[SKS RE9] " .. tostring(part.id) .. " WeightCount: "
+                                .. tostring(after) .. "/" .. n .. (ok and "" or " " .. tostring(err)))
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
+
 function A.is_part() return false end
 function A.part_id(part) return R.part_id(part) end
 A.actor_ids = {"leon", "grace"}

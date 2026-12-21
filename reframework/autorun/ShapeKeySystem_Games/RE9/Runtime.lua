@@ -194,15 +194,21 @@ function R.is_face(tr)
     local count = call(R.motion(tr), "get_JointCount")
     return R.integer(count, 8192) and count > 0
 end
-function R.bounds(mesh)
+-- 非面部部件可能已有完整通道表和权重列表,但可写数量为 0。扫描时仍需核对通道名。
+function R.channel_layout(mesh)
     local cn = call(mesh, "get_BlendShapeChannelNum")
     local wc = call(mesh, "get_BlendShapeChannelWeightCount")
     local length = call(call(mesh, "get_ChannelWeightList"), "get_Length")
     if call(mesh, "get_MeshReady") ~= true or call(mesh, "get_BlendShapeEnable") ~= true
         or call(mesh, "get_BlendShapeReleasedBuffers") ~= false then return nil end
     if not R.integer(cn, 8192) or cn == 0 or not R.integer(wc, 8192)
-        or not R.integer(length, 8192) or wc < cn or length < cn then return nil end
+        or not R.integer(length, 8192) or (wc ~= 0 and wc < cn) or length < cn then return nil end
     return cn, wc, length
+end
+
+function R.bounds(mesh)
+    local cn, wc, length = R.channel_layout(mesh)
+    if cn and wc >= cn then return cn, wc, length end
 end
 
 -- visit(child, index): index counts from 0 along the sibling chain
