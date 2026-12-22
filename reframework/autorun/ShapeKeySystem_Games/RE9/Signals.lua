@@ -115,6 +115,9 @@ function S.configure(data)
     end
     for _, rule in pairs(combined) do register(rule.terms) end
     for _, terms in ipairs(vowel_features) do register(terms) end
+    local watched = {}
+    for name in pairs(clip_bones) do watched[#watched + 1] = name end
+    require("ShapeKeySystem_Core.FaceHold").watch(watched)
     Eyes.configure(data.eye_neutrals, true)
     return true
 end

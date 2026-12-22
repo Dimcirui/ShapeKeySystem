@@ -501,6 +501,22 @@ end
 check(Bones.configure({eyeWideLeft=rule('LU','LL')}), "bone rules validate")
 local bv, angle = Bones.read(R.find(), 'eyeWideLeft')
 check(near(bv, 1) and near(angle, 35), "a bone measurement subtracts each joint's own nonidentity base pose")
+do
+    check(A.instance_auto_profile and A.hold_faces()[1] == FACE, "unbound RE9 heads support hold and instance profile fallback")
+    local native = {}
+    for _, name in ipairs({"L_Brow_01","C_Chin_02","R_UprLdEdge_02","L_Eye","Head_0","FacialJnt_Face","L_Brow_01_extra"}) do
+        native[#native+1] = {call=call,get_Name=function()return name end}
+    end
+    local face = {call=call,get_Joints=function()return {get_elements=function()return native end}end}
+    check(#A.expression_joints(face)==3 and #A.face_layers(FACE)>0, "hold excludes eye, head, helpers and accessory joints")
+    local hold = require("ShapeKeySystem_Core.FaceHold")
+    local active, sample = hold.active, hold.pose
+    hold.active = function()return true end
+    hold.pose = function(addr,name) if addr==FACE:get_address() and name=="LU" then return {}, q(11) end end
+    local _, captured = Bones.read(R.find(), 'eyeWideLeft')
+    hold.active, hold.pose = active, sample
+    check(near(captured,10), "bone driver reads the pose before hold")
+end
 local jq=poses.LU.value;poses.LU.value={x=-jq.x,y=-jq.y,z=-jq.z,w=-jq.w}
 check(near(Bones.read(R.find(),'eyeWideLeft'), 1), "quaternion sign changes leave the measurement unchanged")
 poses.LU.value={x=0,y=0,z=0,w=0}
@@ -694,6 +710,26 @@ do
     root_go.get_Draw = function() return true end
     managers["app.PhotoModeManager"] = nil
     check(A.primary_root() == other and A.additional_faces()[1] == FACE, "leaving photo mode restores both actors")
+    do
+        local profile = require("ShapeKeySystem_Core.Profile")
+        local old, oldBody = CHANNELS, CH40
+        CH40={"body_a","body_b","body_c","BodyKey"}
+        CHANNELS={old[1],old[2],old[3],old[4],"re9_background_a","re9_background_b","re9_background_c",old[8]}
+        json.dump_file("ShapeKeySystem/mods/profiles/re9_partner.json",{schema="sks.profile/1",channels={
+            {name=CHANNELS[5],group="eye",const=.33},{name=CHANNELS[6],group="mouth",const=.66},
+            {name=CHANNELS[7],group="mouth",const=.5}}})
+        profile.load_all()
+        SKS.call("select_actor",{id="grace"})
+        SKS.on_rebuilt()
+        ticks(180)
+        local found=false
+        for _, entry in ipairs(SKS.state.scene.additional.instances or {}) do
+            if entry.profile=="re9_partner" and entry.channels==3 then found=true end
+        end
+        check(found, "unbound partner uses its own matching profile while Grace is selected")
+        CHANNELS, CH40=old,oldBody
+        SKS.on_rebuilt()
+    end
     local revision, reads, slot, shown = 1, 0, 1, true
     list.get_address = function() return 101 end
     list.get_field = function(_, field) if field == "_version" then return revision end end

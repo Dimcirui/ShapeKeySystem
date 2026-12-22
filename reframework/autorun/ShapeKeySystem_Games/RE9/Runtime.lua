@@ -320,6 +320,15 @@ local function head_at(roots, current)
 end
 
 -- 绑定只记录根地址和骨架身份。读写前从本次回调的在场列表重新取得对象。
+function R.hold_faces()
+    local faces = {}
+    local roots = R.roots()
+    for _, root in ipairs(roots) do
+        local h = head_at(roots, root)
+        if h then faces[#faces + 1] = h.face end
+    end
+    return faces
+end
 function R.find(root)
     local roots = R.roots()
     if root == nil then return head_at(roots, roots[1]) end

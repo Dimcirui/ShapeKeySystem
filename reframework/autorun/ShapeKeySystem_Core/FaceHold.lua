@@ -441,6 +441,7 @@ function H.update(adapter, list, targets)
         return
     end
     methods()
+    if adapter.hold_faces then list = adapter.hold_faces() end
     local seen = {}
     for _, face in ipairs(list) do
         local addr = face:get_address()

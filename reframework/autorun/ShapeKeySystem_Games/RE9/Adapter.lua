@@ -9,11 +9,42 @@ local Input = require("ShapeKeySystem_Games.RE9.Input")
 local Eyes = require('ShapeKeySystem_Games.RE9.Eyes')
 local A = {id = "re9", name = "Resident Evil Requiem", strict_bounds = true, hash_names = true,
     hash_item_only = true, rewrite_active_weights = true, scene_search = false, scoped_bindings = true,
+    instance_auto_profile = true,
     active_sculpt = true, batch_weights = true, native_write = true,
     terms = {primary = "主角色", part = "部件"}, raw = Signals.raw, read = Signals.read,
     channel_writable = Signals.writable, write_context = Signals.write_context,
     conditions = require("ShapeKeySystem_Games.RE9.Conditions"),
     native_snapshot = Signals.snapshot, input = Input}
+-- 无自定义形态键的头部也可能直接使用原生面部权重，不依赖捏脸或表情绑定。
+A.hold_faces = R.hold_faces
+local facial = {}
+for stem in ("Chin Jaw Brow Cheek CheekBone EyeBag LipCorner LwrLdEdge UprLdEdge LwrLp UprLp " ..
+    "LwrLpOut UprLpOut LwrLpSide UprLpSide MouthCornerOut MouthBag NoseSide"):gmatch("%S+") do
+    facial[stem] = true
+end
+function A.expression_joints(face)
+    local out = {}
+    local joints = R.call(face, "get_Joints")
+    if not joints then return out end
+    for _, joint in pairs(joints:get_elements()) do
+        local name = R.call(joint, "get_Name")
+        local stem = name and (name:match("^[CLR]_(%a+)_%d+$") or name:match("^[CLR]_(%a+)$"))
+        if facial[stem] then out[#out + 1] = {joint=joint, name=name} end
+    end
+    return out
+end
+function A.face_layers(face)
+    local motion = R.motion(face)
+    local count = R.call(motion, "getLayerCount")
+    if not R.integer(count, 64) then return end
+    local layers = {}
+    for i = 0, count - 1 do
+        local layer = R.call(motion, "getLayer(System.UInt32)", i)
+        if not layer then return end
+        layers[#layers + 1] = layer
+    end
+    return layers
+end
 function A.primary_root() return R.root() end
 function A.primary_ready() return R.find() ~= nil end
 function A.is_face(face) return R.is_face(face) end
