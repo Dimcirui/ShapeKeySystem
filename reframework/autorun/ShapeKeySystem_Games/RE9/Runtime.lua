@@ -171,6 +171,8 @@ local function collect(scene)
         local actor = players[call(player, "get_Name")]
         if photo then
             add(copy, actor)
+            -- 拍照副本可能只保留参数关节。原主控仅用来读取动画，不加入写入列表。
+            if roots[1] and actor then roots.photo_source = call(player, "get_Transform") end
             -- 主控副本尚未建好时，同行里昂不能占用主控的配置。
             if roots[1] then collect_partner(call(manager, "get_NPCContextList"), add) end
             return roots
@@ -223,7 +225,8 @@ function R.roots(scene)
     local roots = collect(scene)
     Perf.record("root_lookup", Perf.clock() - started)
     if not scene then
-        for key in pairs(hints) do if not roots.actors[key] then hints[key] = nil end end
+        local source = R.address(roots.photo_source)
+        for key in pairs(hints) do if not roots.actors[key] and key ~= source then hints[key] = nil end end
         if memo then memo.roots = roots end
     end
     return roots
@@ -306,7 +309,10 @@ local function head_at(roots, current)
     if roots[key] == nil then
         local started = Perf.clock()
         local head = find_head(current)
-        if head then head.actor = roots.actors[key] end
+        if head then
+            head.actor = roots.actors[key]
+            head.photo = roots.photo_source ~= nil and current == roots[1]
+        end
         roots[key] = head or false
         Perf.record("face_lookup", Perf.clock() - started)
     end
@@ -321,6 +327,14 @@ function R.find(root)
     for _, current in ipairs(roots) do
         if R.address(current) == key then return head_at(roots, current) end
     end
+end
+
+function R.photo_source(head)
+    local roots = R.roots()
+    if not roots.photo_source or R.address(roots[1]) ~= head.root_address
+        or roots.actors[head.root_address] ~= head.actor then return end
+    local source = find_head(roots.photo_source)
+    if source and source.root_address ~= head.root_address then return source end
 end
 
 function R.for_face(face)

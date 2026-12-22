@@ -129,8 +129,12 @@ local function sample(h, frame, spec, mirrored)
     end
     if p or q then return {position = p, rotation = q} end
 end
-local function read(h, controller, specs)
-    local m, now = h.motion, os.clock()
+-- A selected RE9 photo expression is a static clip, outside the layer tree.
+function P.still(info, data, name)
+    return sample({info = info, data = data}, 0.0, {name = name}, false)
+end
+local function read(h, controller, specs, motion)
+    local m, now = motion or h.motion, os.clock()
     local nlayer = call(m, "getLayerCount")
     if not finite(nlayer) or nlayer < 0 or nlayer > 64 or not buffers(h) then return {} end
     local blink = call(controller, "get_Layer_Blink")
@@ -139,18 +143,18 @@ local function read(h, controller, specs)
     local result = {}
     for li = 0, nlayer - 1 do
         local layer = call(m, "getLayer(System.UInt32)", li)
-        local count, rate = call(layer, "getRawMotionNodeCount"), call(layer, "get_BlendRate")
+        local count, rate = call(layer, motion and "getMotionNodeCount" or "getRawMotionNodeCount"), call(layer, "get_BlendRate")
         local mode = call(layer, "get_BlendMode")
         if finite(count) and count >= 0 and count <= 128 and finite(rate) and rate > 0 and (mode == 0 or mode == 1) then
-            local mask = masks(h, layer, li, generation, now)
+            local mask = motion and {entries = {}} or masks(h, layer, li, generation, now)
             local sums = {}
             for ni = 0, math.min(count, 32) - 1 do
-                local node = call(layer, "getRawMotionNode(System.UInt32)", ni)
+                local node = call(layer, motion and "getMotionNode(System.UInt32)" or "getRawMotionNode(System.UInt32)", ni)
                 local weight, frame = call(node, "get_Weight"), call(node, "get_Frame")
                 if finite(weight) and weight > 1e-6 and finite(frame) then
                     call(h.info, "clear")
                     if call(node, "getMotionInfo(via.motion.MotionInfo)", h.info) == true then
-                        local name = call(node, "get_MotionName") or ""
+                        local name = not motion and call(node, "get_MotionName") or ""
                         local mirrored = call(node, "get_OutputMirrored") == true
                         local role = name:find("_blink_", 1, true) and "blink"
                             or name:find("_LipSync_", 1, true) and "lipsync" or "other"
@@ -215,7 +219,7 @@ local function read(h, controller, specs)
     end
     return result
 end
-local function read_native(h, controller, specs)
+local function read_native(h, controller, specs, motion)
     if not buffers(h) then return {} end
     local blink = call(controller, "get_Layer_Blink")
     local lipsync = call(controller, "get_Layer_Lipsync")
@@ -223,7 +227,7 @@ local function read_native(h, controller, specs)
     h.native_selected = selected
     for i = #selected, 1, -1 do selected[i] = nil end
     for i, spec in ipairs(specs) do selected[i] = spec.index end
-    local out, why = native().pose_read(h.native_id, h.motion:get_address(), h.info:get_address(),
+    local out, why = native().pose_read(h.native_id, (motion or h.motion):get_address(), h.info:get_address(),
         h.data:get_address(), finite(blink) and blink or -1, finite(lipsync) and lipsync or -1, selected)
     if not out then error(why or "native pose read failed") end
     local result = {}
@@ -239,7 +243,8 @@ local function read_native(h, controller, specs)
     return result
 end
 
-function P.read(h, controller, needed)
+-- RE9 passes its current Motion per read. Its regular nodes carry relative poses without RE4 masks.
+function P.read(h, controller, needed, motion)
     local specs = h.specs
     if needed then
         local selected = h.selected or {}
@@ -250,13 +255,13 @@ function P.read(h, controller, needed)
     end
     if #specs == 0 then return {} end
     if h.native_id and native() then
-        local ok, poses = pcall(read_native, h, controller, specs)
+        local ok, poses = pcall(read_native, h, controller, specs, motion)
         if ok then return poses end
         -- this rig falls back to the Lua read
         h.native_id = nil
         Trail.event("native pose read failed, using Lua: %s", tostring(poses))
     end
-    local ok, poses = pcall(read, h, controller, specs)
+    local ok, poses = pcall(read, h, controller, specs, motion)
     if not ok then
         local why = tostring(poses)
         if not h.error_seen[why] and #h.errors < 16 then h.error_seen[why] = true; h.errors[#h.errors + 1] = why end

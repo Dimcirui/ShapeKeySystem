@@ -3,8 +3,10 @@
 -- The facial clips animate 96 native values (HeadSkinned_blendShape.*). The face Motion keeps them
 -- as parameter joints (value in local X) on vanilla and mod heads alike; names a head lacks are
 -- sampled from the playing clips instead. Labels with taps take the largest of their native
--- values; re9.native.* labels expose one value; vowels and labels without taps keep the face-bone
--- measurements. Handles contain numbers and names only; every read resolves the current face.
+-- values; re9.native.* labels expose one value. The dictionary pairs taps with bone.* inputs
+-- by region. Each binding has its own gate and resolves the current face on every read.
+local Profile = require("ShapeKeySystem_Core.Profile")
+local BoneReads = require("ShapeKeySystem_Core.BoneReads")
 local R = require("ShapeKeySystem_Games.RE9.Runtime")
 local Bones = require("ShapeKeySystem_Games.RE9.Bones")
 local Motion = require("ShapeKeySystem_Games.RE9.Motion")
@@ -14,6 +16,8 @@ local Names = require("ShapeKeySystem_Core.Names")
 local Vowels = require('ShapeKeySystem_Games.RE9.Vowels')
 local Eyes = require('ShapeKeySystem_Games.RE9.Eyes')
 local L = require("ShapeKeySystem_Core.I18n")
+local Pose = require("ShapeKeySystem_Games.RE4R.NativePose")
+local vowel_features, clip_bones, native_names = {}, {}, {}
 local S = {}
 local PREFIX = "HeadSkinned_blendShape."
 local labels = {"eyeBlinkLeft", "eyeBlinkRight", "jawOpen"}
@@ -29,11 +33,23 @@ local fixed_key_count=#labels
 local protected, taps, natives, bone_rules = {}, {}, {}, {}
 local function finite(value) return type(value) == "number" and value == value and math.abs(value) < math.huge end
 local function clamp(v) return math.max(0, math.min(1, v)) end
-S.raw = {term = "原生表情", parse = function(value)
+-- 与原始表情分开编号，同一个动作可同时绑定原生权重和面骨测量值。
+local function is_bone(key)
+    if key >= BoneReads.BASE then return true end
+    local name = labels[key]
+    return vowel_keys[name] ~= nil or (bone_rules[name] and #(taps[name] or {}) == 0) or false
+end
+local function raw_label(key)
+    if key >= BoneReads.BASE then return "bone." .. labels[key - BoneReads.BASE] end
+    return labels[key]
+end
+S.raw = {term = "原生表情", is_bone = is_bone, parse = function(value)
+    local name = type(value) == "string" and value:match("^bone%.(.+)$")
+    if name and bone_rules[name] and keys[name] then return BoneReads.BASE + keys[name] end
     if keys[value]and(taps[value]and #taps[value]>0 or natives[value]or bone_rules[value]
         or vowel_keys[value]and Vowels.configured())then return keys[value] end
     return nil, "RE9 未配置该表情输入"
-end, label = function(key) return labels[key] end}
+end, label = raw_label}
 
 function S.configure(data)
     if type(data) ~= "table" or data.schema ~= "sks.re9-native/1" or type(data.native_names) ~= "table"
@@ -90,9 +106,15 @@ function S.configure(data)
     while #labels>fixed_key_count do keys[labels[#labels]]=nil;table.remove(labels)end
     table.sort(native_labels)
     for _,label in ipairs(native_labels)do labels[#labels+1]=label;keys[label]=#labels;configured[label]={}end
-    protected, taps, natives = names, configured, label_native
-    bone_rules = {}
-    for label in pairs(combined) do bone_rules[label] = true end
+    protected, taps, natives, native_names = names, configured, label_native, data.native_names
+    bone_rules, vowel_features, clip_bones = combined, data.vowels and data.vowels.features or {}, {}
+    local function register(terms)
+        for _, term in ipairs(terms) do
+            clip_bones[term.bone] = {name = term.bone, neutral = {0,0,0,0,0,0,1}}
+        end
+    end
+    for _, rule in pairs(combined) do register(rule.terms) end
+    for _, terms in ipairs(vowel_features) do register(terms) end
     Eyes.configure(data.eye_neutrals, true)
     return true
 end
@@ -125,6 +147,19 @@ function S.bind(face, requested)
     local head = R.for_face(face)
     local h = {keys = requested, root = head and head.root_address, identity = head and head.identity, status = {}, motion_cache = {}}
     if not head or R.address(face) ~= R.address(head.face) then h.identity = nil; return h, 0 end
+    local needed = {}
+    local function include(terms)
+        for _, term in ipairs(terms) do needed[term.bone] = true end
+    end
+    for _, key in ipairs(requested) do
+        if is_bone(key) then
+            local label = labels[key - BoneReads.BASE] or labels[key]
+            if vowel_keys[label] then
+                for _, terms in ipairs(vowel_features) do include(terms) end
+            elseif bone_rules[label] then include(bone_rules[label].terms) end
+        end
+    end
+    if next(needed) then h.needed = needed end
     return h, #requested
 end
 
@@ -186,17 +221,50 @@ function S.read(h, P, inv_full, diagnostic)
         end
         return motion_context or nil
     end
+    local clips
     local function fallback(term,detail)
         if not open_motion()then return nil,motion_error end
         h.motion_requests=h.motion_requests+1
-        if term.kind=='pos'and not term.motion_neutral_position then return nil,'motion_position_neutral_unavailable'end
-        return Motion.read(motion_context,term.bone,term.motion_neutral,detail,
-            term.kind=='pos'and term.motion_neutral_position or nil)
+        local pos = term.kind == 'pos'
+        local pose, why
+        if pos and not term.motion_neutral_position then why = 'motion_position_neutral_unavailable'
+        else
+            pose, why = Motion.read(motion_context, term.bone, term.motion_neutral, detail,
+                pos and term.motion_neutral_position or nil)
+        end
+        if pose or not h.needed then return pose, why end
+        -- 换头可能同时移除实体关节与 Motion 索引。片段仍有相对位移和旋转，每批只采一次。
+        if not clips then
+            h.pose = h.pose or Pose.bind(nil, clip_bones)
+            clips = Pose.read(h.pose, nil, h.needed, motion_context.motion)
+            if not next(clips) then
+                local original = R.photo_source(head)
+                if original then
+                    local poses = Pose.read(h.pose, nil, h.needed, original.motion)
+                    if R.call(original.motion, "get_SkeletonConstructCount") == original.generation
+                        and R.call(original.motion, "get_JointCount") == original.count then clips = poses end
+                end
+            end
+        end
+        pose = clips[term.bone]
+        if not pose or (pos and not pose.position) or (not pos and not pose.rotation) then return nil, why end
+        pose.source, pose.clip = 'motion', true
+        pose.base_position, pose.base_rotation = {0,0,0}, {0,0,0,1}
+        return pose
     end
     local get, sample_missing, native_values, native_sources, pending, prefetch = native_reader(h, open_motion)
     h.sources, h.measurements, h.bone_status, h.bone_joints = {}, {}, {}, {}
     -- first pass registers every native name the requested labels need, so one clip pass covers them
-    if valid then
+    local game_on = diagnostic or not Profile.game_raws_off
+    local bone_on = diagnostic or not BoneReads.off
+    if valid and head.photo and (game_on or bone_on and h.needed) then
+        local photo = Clips.photo(h, game_on and native_names or nil, bone_on and h.needed or nil)
+        if photo then
+            for name, value in pairs(photo.values) do native_values[name], native_sources[name] = value, "photo" end
+            for key, entry in pairs(photo.frame) do frame[key] = entry end
+        end
+    else h.photo = nil end
+    if valid and game_on then
         local wanted = {}
         for _, key in ipairs(h.keys) do
             local label = labels[key]
@@ -208,9 +276,14 @@ function S.read(h, P, inv_full, diagnostic)
         if pending() then sample_missing() end
     end
     for _, key in ipairs(h.keys) do
-        local label, value = labels[key], 0
+        local label, value = raw_label(key), 0
         local list = taps[label] or {}
-        if valid and (#list > 0 or natives[label]) then
+        local from_bone = is_bone(key)
+        if not valid then
+            h.sources[label] = 'head_unavailable'
+        elseif (from_bone and not bone_on) or (not from_bone and not game_on) then
+            h.sources[label] = 'disabled'
+        elseif not from_bone then
             local any = false
             if #list == 0 then list = {natives[label]} end
             for _, name in ipairs(list) do
@@ -223,30 +296,34 @@ function S.read(h, P, inv_full, diagnostic)
                 else h.status[name] = 'unavailable' end
             end
             h.sources[label] = any and 'native' or 'unavailable'
-        elseif valid then
+        else
             local bone, measured, state, joints, source
             if vowel_keys[label] then
                 local weights
                 weights,state,joints,source=Vowels.read(head,diagnostic,fallback,h.omitted,frame)
                 bone=weights and weights[vowel_keys[label]]
             else
-                bone,measured,state,joints,source=Bones.read(head,label,diagnostic,fallback,h.omitted,frame)
+                bone,measured,state,joints,source=Bones.read(head,labels[key - BoneReads.BASE] or label,diagnostic,fallback,h.omitted,frame)
             end
             h.bone_status[label], h.measurements[label] = state, measured
             if finite(bone) then
                 value, h.sources[label] = bone, source
                 for name, pose in pairs(joints or {}) do h.bone_joints[name] = pose end
             else h.sources[label] = 'unavailable' end
-        else h.sources[label] = 'head_unavailable' end
+        end
         values[label] = value
         P[key] = value * inv_full
     end
     if motion_context and not Motion.finish(motion_context)then
         h.bone_joints={}
         for _,key in ipairs(h.keys)do
-            values[labels[key]],P[key]=0,0
-            h.sources[labels[key]],h.bone_status[labels[key]]='unavailable','motion_changed_during_read'
+            local label = raw_label(key)
+            values[label],P[key]=0,0
+            h.sources[label],h.bone_status[label]='unavailable','motion_changed_during_read'
         end
+    end
+    if not diagnostic and Profile.signals.has_bone then
+        BoneReads.gate(h, P, Profile.signals.groups, Profile.FALLBACK_MIX)
     end
     h.native_sources = native_sources
     return values, observed

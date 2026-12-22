@@ -60,18 +60,23 @@ local params = {left, right, jaw_l, jaw_r}
 local param_index = {}
 local removed = {}    -- native names whose parameter joint the head lacks
 for i, name in ipairs(params) do param_index[Hash.hash(name)] = 100 + i end
+local bone_clips = {}
 CLIP = {}             -- native name -> clip track value
 local mirrored, clip_passes, param_reads = false, 0, 0
 local info = {call = call, clear = function(self) self.motion = nil end}
 info.getAnimationTransform = function(self, hash, frame, data)
+    data.pose = bone_clips[hash]
+    if data.pose then return true end
     for name, v in pairs(CLIP) do
         if Hash.hash(name) == hash then data.value = v; return true end
     end
     return false
 end
-local data_obj = {call = call, clear = function(self) self.value = nil end,
-    get_ValidPosition = function(self) return self.value ~= nil end,
-    get_Position = function(self) return {x = self.value, y = 0, z = 0} end}
+local data_obj = {call = call, clear = function(self) self.value, self.pose = nil, nil end,
+    get_ValidRotation = function(self) return self.pose and self.pose.q ~= nil end,
+    get_Rotation = function(self) return self.pose.q end,
+    get_ValidPosition = function(self) return self.value ~= nil or self.pose and self.pose.p ~= nil end,
+    get_Position = function(self) return self.pose and self.pose.p or {x = self.value, y = 0, z = 0} end}
 sdk.create_instance = function(name)
     local o = name == "via.motion.MotionInfo" and info or data_obj
     o.add_ref = function(self) return self end
@@ -291,10 +296,16 @@ do
         get_Valid = function() return photo_valid end, get_DrawSelf = function() return true end,
         get_Transform = function() return PHOTO end}
     PHOTO.get_GameObject = function() return photo_go end
+    local selected, samples = -1, 0
+    local ctrl = {get_field = function(_, key)
+        return ({_CurrentBaseID=selected, _BaseBankID=7, _BaseObjectMotion=motion})[key]
+    end}
+    local player = {get_field = function(_, key) if key == "_FacialController" then return ctrl end end}
     local player_sig, with_player = A.signature(ROOT), sdk.get_managed_singleton
     sdk.get_managed_singleton = function(name)
         if name ~= "app.PhotoModeManager" then return with_player(name) end
         return {call = call, get_IsBoot = function() return booted end,
+            get_field = function(_, key) if key == "_PlayerPhotoObjectController" then return player end end,
             getPlayerGameObjectPhotoMode = function() return photo_go end}
     end
     check(R.find() == nil and A.primary_root() == nil and A.gate() == false,
@@ -304,7 +315,34 @@ do
         "photo mode drives the photo copy once it is built (a later lookup retries)")
     check(A.signature(ROOT) == "RE9 face unavailable" and A.signature(PHOTO) ~= player_sig
         and #A.parts(PHOTO, FACE) > 0, "entering photo mode changes the signature, so the photo copy is scanned")
+    check(R.photo_source(R.find()).root == ROOT and not R.find(ROOT),
+        "only the photo copy can borrow the hidden player's animation without binding it")
+    do
+        local saved = CLIP
+        local jaw = Signals.raw.parse("bone.jawOpen")
+        local rig = Signals.bind(FACE, {1, jaw})
+        motion.getMotionInfo = function(_, bank, id)
+            samples = samples + 1
+            CLIP = {[left] = id == 300 and .7 or .1}
+            bone_clips[Hash.hash("C_Jaw")] = {q={x=math.sin(math.rad(9.15)/2),y=0,z=0,w=math.cos(math.rad(9.15)/2)}}
+            return bank == 7 and id == selected
+        end
+        selected = 300
+        Signals.read(rig,P,1)
+        check(near(P[1],.7) and near(P[jaw],.5) and rig.native_sources[left]=="photo",
+            "photo clip overrides native values and bone poses together")
+        Signals.read(rig,P,1)
+        check(samples == 1, "unchanged photo selection reuses the static pose")
+        selected = 420
+        Signals.read(rig,P,1)
+        check(samples == 2 and near(P[1],.1), "switching expression samples the new photo clip")
+        selected, CLIP, bone_clips, motion.getMotionInfo = -1, saved, {}, nil
+        Signals.read(rig,P,1)
+        check(not rig.photo and rig.native_sources[left]=="parameter" and samples==2,
+            "none restores ordinary inputs without sampling an invalid clip")
+    end
     booted = false
+    check(not R.photo_source(R.find()), "photo source is discarded on exit")
     check(R.find() and R.find().root == ROOT and A.signature(ROOT) == player_sig,
         "leaving photo mode goes back to the player and rescans")
     sdk.get_managed_singleton = plain_singleton
@@ -472,12 +510,73 @@ poses.LU.value=jq
 check(not Bones.validate({jawOpen={lo=0,hi=0,terms={{bone='Jaw',axis={1,0,0}}}}}), "zero calibration ranges are rejected")
 check(not Bones.validate({jawOpen={lo=0,hi=1,terms={{bone='Jaw',axis={2,0,0}}}}}), "nonunit projection axes are rejected")
 local data = json.load_file('ShapeKeySystem/builtin/re9/leon.json')
-data.bone_fallbacks = {eyeWideLeft = rule('LU','LL')}; data.expression_fallbacks = {}
+do
+    check(Signals.configure(data), "stock bone rules configure for stripped heads")
+    local jaw, eye = Signals.raw.parse("bone.jawOpen"), Signals.raw.parse("bone.eyeBlinkLeft")
+    local h = Signals.bind(FACE, {jaw, eye})
+    bone_clips[Hash.hash("C_Jaw")] = {q=q(9.15)}
+    bone_clips[Hash.hash("L_UprLdEdge_02")] = {p={x=0,y=-.00375,z=0}}
+    bone_clips[Hash.hash("L_LwrLdEdge_02")] = {p={x=0,y=0,z=0}}
+    local before = clip_passes
+    Signals.read(h,P,1)
+    check(near(P[jaw],.5) and near(P[eye],.5), "missing facial joints use relative clip rotation and translation")
+    check(clip_passes == before + 1, "missing joints share one clip pass")
+    bone_clips = {}
+    Signals.read(h,P,1)
+    check(not h.bone_joints.C_Jaw, "missing tracks never reuse a prior pose")
+end
+data.bone_fallbacks = {eyeWideLeft = rule('LU','LL'), eyeBlinkLeft = rule('LU','LL'), jawOpen = rule('LU','LL')}; data.expression_fallbacks = {}
 check(Signals.configure(data), "a label measured from bones configures alongside native taps")
 local wide = Signals.raw.parse('eyeWideLeft')
 local bh = Signals.bind(FACE, {1, wide}); Signals.read(bh, P, 1)
 check(near(P[1], .8) and near(P[wide], 1) and bh.sources.eyeWideLeft == 'bones' and bh.sources.eyeBlinkLeft == 'native',
     "native taps and bone rules feed one read")
+do
+    local profile = require("ShapeKeySystem_Core.Profile")
+    local reads = require("ShapeKeySystem_Core.BoneReads")
+    local blink, jaw = profile.signals.by_name["blink.L"], profile.signals.by_name.jawOpen
+    local bone = A.raw.parse("bone.eyeBlinkLeft")
+    check(profile.signals.has_bone and A.raw.is_bone(bone) and not A.raw.is_bone(1)
+        and A.raw.label(bone) == "bone.eyeBlinkLeft" and blink.fallback[1] == bone,
+        "dictionary binds distinct native and bone keys")
+    local keys = profile.signal_keys(blink)
+    for _, k in ipairs(profile.signal_keys(jaw)) do keys[#keys + 1] = k end
+    local rig, raw = A.bind(FACE, keys), {}
+    local now, clock = 0, os.clock
+    os.clock = function() return now end
+    local jl, jr = NATIVE[jaw_l], NATIVE[jaw_r]
+    NATIVE[jaw_l], NATIVE[jaw_r] = 0, 0
+    local function sample(t)
+        now = t
+        A.read(rig, raw, 1)
+        return profile.signal_value(blink,raw), profile.signal_value(jaw,raw)
+    end
+    sample(0)
+    local eye, mouth = sample(.55)
+    check(near(eye,.8) and mouth>0 and mouth<1, "active eye keeps native priority while idle jaw fades in")
+    sample(.65)
+    eye, mouth = sample(.75)
+    check(near(mouth,1) and near(eye,.8), "jaw reaches full bone strength independently")
+    local other = A.bind(FACE, keys)
+    local other_raw = {}
+    A.read(other, other_raw, 1)
+    check(near(profile.signal_value(jaw,other_raw),0), "each face starts with an independent gate")
+    NATIVE[jaw_r] = .4
+    eye,mouth = sample(.8)
+    check(near(mouth,.4), "native jaw immediately takes priority without adding the bone value")
+    local before = param_reads
+    profile.game_raws_off = true
+    sample(.9)
+    check(param_reads == before and near(raw[1],0) and near(profile.signal_value(blink,raw,{0,1}),1),
+        "bone only skips native curves and ignores the gate")
+    profile.game_raws_off, reads.off = false, true
+    local lookup, n = FACE.getJointByName, 0
+    FACE.getJointByName = function(...) n=n+1; return lookup(...) end
+    sample(1)
+    check(n==0 and near(raw[bone],0) and near(raw[1],.8), "native only skips face joint reads and clears stale values")
+    FACE.getJointByName, reads.off, os.clock = lookup, false, clock
+    NATIVE[jaw_l], NATIVE[jaw_r] = jl, jr
+end
 data.expression_fallbacks = {eyeWideLeft = rule('LU')}
 check(not Signals.configure(data), "a label cannot be measured by two bone rules")
 data.taps.eyeBlinkLeft = {"HeadSkinned_blendShape.Unknown"}
@@ -587,6 +686,8 @@ do
     check(A.primary_root() == copy and not R.find(other) and A.actor_of(face) == "grace"
         and A.additional_faces()[1] == FACE and A.actor_of(FACE) == "leon",
         "photo Grace replaces only the player while partner Leon stays on his own root")
+    check(R.photo_source(R.find()).root == other and not R.photo_source(R.find(ROOT)),
+        "partner Leon cannot borrow Grace's photo animation")
     A.cache_end()
     root_go.get_Draw = function() return false end
     check(#A.additional_faces() == 0, "hidden partner is excluded in photo mode")
