@@ -1,4 +1,5 @@
 -- RE9 条件集按当前主控采样，场景条件在没有玩家时也可用。
+local Signals = require("ShapeKeySystem_Games.RE9.ActionSignals")
 local C = {defs={}}
 local last_context
 -- 只在取值时访问游戏对象。未读取到的条件保持 nil，避免误触发“否”。
@@ -132,6 +133,50 @@ add("photo_expression", "其他", "拍照表情", photo_expression)
 add("is_cutscene", "其他", "剧情过场")
 add("is_figure", "其他", "模型鉴赏")
 
+-- RE4 的组合档位保留原数值，旧配置只在载入的工作副本里转换。
+add("hp_change", "血量", "血量变化", {
+    {value=0,label="无"}, {value=1,label="减少"}, {value=2,label="增加"},
+})
+add("hold_state", "战斗与武器", "持械", {
+    {value=0,label="无"}, {value=1,label="举枪移动"}, {value=2,label="举枪站定"}, {value=3,label="起手或放下"},
+})
+add("parry", "战斗与武器", "招架", {
+    {value=0,label="无"}, {value=1,label="招架"}, {value=2,label="完美招架"},
+})
+add("melee_action", "战斗与武器", "近战动作", {
+    {value=0,label="无"}, {value=1,label="近战攻击"}, {value=2,label="眩晕踢击"}, {value=4,label="处决击杀"},
+})
+local combat = {
+    {"is_fatal_kill", "处决击杀"},
+    {"is_gun_finisher", "枪械处决"},
+    {"is_shoot_dry_fire", "空枪击发"},
+    {"is_pump_action", "退壳上膛"},
+    {"is_parry", "招架中"},
+    {"is_big_parry", "完美招架"},
+    {"is_dodging", "紧急回避"},
+    {"is_fatal_kick", "眩晕踢击"},
+    {"is_pursuit_melee", "眩晕追击"},
+}
+for _, row in ipairs(combat) do add(row[1], "战斗与武器", row[2]) end
+local aliases = {is_wheel="is_hold_idle", is_aiming="is_hold_walk"}
+function C.migrate(cond)
+    local id = aliases[cond.type]
+    if not id then return false end
+    cond.type = id
+    return true
+end
+
+function C.derive(V)
+    if V.hp_decreased ~= nil and V.hp_increased ~= nil then
+        V.hp_change = V.hp_decreased and 1 or V.hp_increased and 2 or 0
+    end
+    if V.is_hold_walk then V.hold_state = 1
+    elseif V.is_hold_idle then V.hold_state = 2
+    elseif V.is_holding ~= nil and V.is_hold_idle ~= nil and V.is_hold_walk ~= nil then
+        V.hold_state = V.is_holding and 3 or 0
+    end
+end
+
 local actions = {
     is_damaging = "get_IsDamageAction",
     is_damage_continuing = "get_IsDamageContinueState",
@@ -164,7 +209,7 @@ function C.sample(V, _, wanted)
     local ok, addr = pcall(ctx.get_address, ctx)
     local changed = last_context ~= nil and last_context ~= addr
     last_context = ok and addr or nil
-    local health = want("hp_pct") or want("hp_decreased") or want("hp_increased")
+    local health = want("hp_change") or want("hp_pct") or want("hp_decreased") or want("hp_increased")
     if health or want("is_invincible") then
         local hp = call(ctx, "get_HitPoint")
         if want("is_invincible") then V.is_invincible = call(hp, "get_Invincible") end
@@ -184,13 +229,22 @@ function C.sample(V, _, wanted)
         if want("is_battle") then V.is_battle = call(state, "get_IsBattleState") end
         if want("battle_phase") then V.battle_phase = call(state, "get_CurrentBattleState") end
     end
+    local need_action = want("parry") or want("melee_action")
+    if not need_action then
+        for _, row in ipairs(combat) do
+            if wanted[row[1]] then need_action = true; break end
+        end
+    end
+    if need_action then
+        for id, value in pairs(Signals.read(ctx, wanted)) do if want(id) then V[id] = value end end
+    end
     local common
     if want("weapon_id") then
         common = call(ctx, "get_Common")
         V.weapon_id = weapon(common)
     end
     for id, method in pairs(actions) do
-        if want(id) then
+        if want(id) or (wanted.hold_state and (id == "is_holding" or id == "is_hold_walk" or id == "is_hold_idle")) then
             if common == nil then common = call(ctx, "get_Common") or false end
             V[id] = call(common, method)
         end

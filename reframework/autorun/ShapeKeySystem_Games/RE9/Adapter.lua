@@ -149,6 +149,7 @@ function A.init()
     if not ok then return false, why end
     local loaded, data = pcall(json.load_file, "ShapeKeySystem/builtin/re9/leon.json")
     if not loaded then return false, "RE9 原生通道表无法读取" end
+    require("ShapeKeySystem_Games.RE9.ActionSignals").init()
     return Signals.configure(data)
 end
 return A

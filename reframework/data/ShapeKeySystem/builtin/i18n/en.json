@@ -3,6 +3,11 @@
  "lang": "en",
  "note": "Script text: the key is the Chinese text exactly as in the Lua source (I18n.lua). untranslated: Chinese literals that are ids, logs or language names and stay as they are.",
  "strings": {
+  "枪械处决": "Gun finisher",
+  "退壳上膛": "Cycle action",
+  "紧急回避": "Emergency evasion",
+  "眩晕踢击": "Stun kick",
+  "眩晕追击": "Melee follow-up",
   "持续受伤": "Sustained damage",
   "战斗阶段": "Battle phase",
   "装备武器编号": "Equipped weapon ID",

@@ -730,6 +730,83 @@ do
         o.get_address = function(self) return tostring(self) end
         return o
     end
+    local function test_actions(signals)
+        local saved, clock = sdk, os.clock
+        local now, hooks = 10, {}
+        os.clock = function() return now end
+        sdk = {
+            typeof=function(n) return n end,
+            find_type_definition=function() return {get_method=function(_,name) return name end} end,
+            hook=function(m,pre) hooks[m]=pre end, to_int64=function(x) return x end
+        }
+        signals.init()
+        local action, sub = obj({get_Hash=2959876627}), obj({get_Hash=4170644924})
+        local board = obj({get_ActionState=obj({get_Action=action}), get_SubActionState=obj({get_Action=sub})})
+        local parry = obj({get_IsJustParry=true})
+        local units = obj({ContainsKey=true, get_Item=parry})
+        local updater = obj({get_ActionBlackboardUnit=board,get_Blackboard=obj({_Units=units})})
+        updater.get_address=function() return 77 end
+        updater.get_Blackboard.get_field=updater.get_Blackboard.call
+        local player = obj({get_Updater=updater})
+        local function read() return signals.read(player) end
+        assert(not read().is_fatal_kick and not read().is_parry and read().parry==0)
+        action.get_Hash=3873251877
+        assert(read().is_parry and read().parry==2)
+        parry.get_IsJustParry=false
+        assert(read().parry==1)
+        action.get_Hash=4021829840
+        parry.get_IsJustParry=true
+        assert(read().is_fatal_kick and not read().is_big_parry)
+        local node=obj({get_MotionName="ch0100_ch4000g1600_Revolver_head_shot_die_F_c00"})
+        local layer=obj({getMotionNodeCount=1,["getMotionNode(System.UInt32)"]=node})
+        updater.get_Motion=obj({["getLayer(System.UInt32)"]=layer})
+        action.get_Hash=1001403660
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1340_shotgun3_head_shot_die_F"
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1440_machinegun3_head_shot_die_F_c00"
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1110_handgun_head_Shoot_die"
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1102_wall_head_Stomping_F_R_c00"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1101_wall_head_Stomping_F_L_c00"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1000_Axe_kneeling_down_Front_F"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1020_Axe_floor_down_Front_F"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1041_Axe00_Sneak_Kill_Front_L"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1043_Axe00_Sneak_Kill_Front_VerB"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1162_axe_pursuit_R"
+        assert(read().is_pursuit_melee and read().melee_action==1 and not read().is_fatal_kill)
+        node.get_MotionName="ch0100_ch4000g0002_damage_bite_wp4000_escape_c08"
+        assert(read().melee_action==0 and not read().is_fatal_kill)
+        node.get_MotionName="ch0100_ch4000g0002_damage_bite_dead_c10"
+        assert(read().melee_action==0 and not read().is_fatal_kill)
+        node.get_MotionName="ch0100_ch0900g0040_EM_Axe_Kalambit_c00"
+        assert(read().melee_action==0)
+        action.get_Hash=2880481415
+        assert(read().is_dodging)
+        sub.get_Hash=946853737
+        assert(read().is_pump_action)
+        hooks.execDryFire({[2]=77})
+        assert(read().is_shoot_dry_fire)
+        updater.get_address=function() return 78 end
+        assert(not read().is_shoot_dry_fire)
+        updater.get_address=function() return 77 end
+        now=11
+        assert(not read().is_shoot_dry_fire)
+        assert(signals.read(nil).is_parry==nil)
+        sdk,os.clock=saved,clock
+    end
+    local path = "ShapeKeySystem_Games.RE9.ActionSignals"
+    local original_signals = package.loaded[path]
+    package.loaded[path] = nil
+    test_actions(require(path))
+    package.loaded[path] = original_signals
     local hp = obj({get_CurrentHitPoint=484, get_CurrentMaximumHitPoint=1200, get_HitPointRatio=484/1200, get_Invincible=false})
     local common = obj({get_IsCrouch=true, get_IsIdle=true, get_IsRun=false, get_EquipWeaponID=obj({["asValue()"]=103})})
     local state = obj({get_CurrentBattleState=2, get_IsBattleState=false})
@@ -744,7 +821,7 @@ do
         ["app.GuiManager"]=obj({get_FigureView=obj({get_Active=false})})}
     sdk.get_managed_singleton = function(name) return managers[name] end
     local C = require("ShapeKeySystem_Core.Conditions")
-    check(#A.conditions.defs == 31 and C.defs.photo_expression, "RE9 adapter installs the condition catalog")
+    check(#A.conditions.defs == 44 and C.defs.photo_expression, "RE9 adapter installs the condition catalog")
     C.clear()
     C.sample(1)
     local v = C.V
@@ -753,8 +830,21 @@ do
     check(v.is_battle==false and v.battle_phase==2 and v.player_character==0 and v.view_mode==0, "battle and player state")
     check(C.eval_condition({type="photo_expression",value=420}) and not C.eval_condition({type="is_shooting",value=false}),
         "photo selection and unavailable actions")
+    local aim={logic="OR",conditions={{type="hold_state",op="==",value=1},{type="is_wheel",value=true}}}
+    check(C.migrate(aim.conditions[2]) and aim.conditions[2].type=="is_hold_idle", "RE4 wheel maps to stationary aim")
+    local wanted={hp_change=true,hold_state=true,is_hold_idle=true}
+    common.get_IsHoldWalk, common.get_IsHoldIdle, common.get_IsHolding = true,false,true
     hp.get_CurrentHitPoint=450
-    C.sample(2)
+    C.sample(2,wanted)
+    check(C.eval_rule(aim) and C.eval_condition({type="hp_change",op="==",value=1}), "RE4 moving aim and damage work with selective sampling")
+    common.get_IsHoldWalk,common.get_IsHoldIdle = false,true
+    C.sample(2,wanted,true)
+    check(C.eval_rule(aim) and v.hold_state==2 and v.hp_change==0, "standing aim and stable health")
+    common.get_IsHoldIdle=false
+    C.sample(2,wanted,true)
+    check(not C.eval_rule(aim) and v.hold_state==3, "raising the weapon does not trigger the aiming rule")
+    hp.get_CurrentHitPoint=440
+    C.sample(2,nil,true)
     check(v.hp_decreased and not v.hp_increased, "damage is a one-sample event")
     ctx.get_address=function() return "new" end
     hp.get_CurrentHitPoint=600
