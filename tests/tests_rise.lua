@@ -156,6 +156,41 @@ for _, k in ipairs(st.sculpt.keys) do by[k.name] = k end
 check(by.eye_close and by.Waist_thin and by[NameHash.label(HASH("Mystery_key"))],
     "names come from get_Item hashes")
 check(by.eye_nagomi_1 ~= nil, "the builtin names table resolves a mod key no profile or label knows")
+do
+    local old, m = sks_native, ARMOR._mesh
+    local id = NameHash.label(HASH("Mystery_key"))
+    local version, calls = "1", 0
+    m.getMesh = function() return {call=function() return "player/mod/f/pl279/f_body279.mesh" end} end
+    sks_native = {rise_names=function(path,n,stamp)
+        assert(path=="player/mod/f/pl279/f_body279.mesh" and n==#CHANNELS)
+        calls=calls+1
+        if stamp==version then return false,stamp end
+        local names={}
+        for i=#CHANNELS,1,-1 do names[#names+1]=CHANNELS[i] end
+        if version=="2" then names[1]="Other" end
+        return names,version
+    end}
+    local function scan()
+        assert(SKS.call("sculpt_scan")); ticks(5)
+        for _,row in ipairs(ShapeKeySystemAPI.channels()) do
+            if row.name==id then
+                assert(row.label==nil, "do not invent translations for unknown mod keys")
+                return row.raw_name
+            end
+        end
+        error("hash control key changed")
+    end
+    assert(scan()=="Mystery_key" and scan()=="Mystery_key" and calls>=2)
+    assert(ShapeKeySystemAPI.set("Tester", id,.625,{ttl=0}))
+    ticks(60) -- allow the newly allocated buffer to pass Guard.STABLE_FRAMES
+    assert(WEIGHTS[3]==.625 and ShapeKeySystemAPI.release("Tester",id))
+    version="2"
+    assert(scan()==nil, "reject mismatched same-count replacement")
+    version="3"
+    assert(scan()=="Mystery_key")
+    sks_native, m.getMesh = old, nil
+    assert(scan()==nil, "clear stale labels when native unavailable")
+end
 local t0 = os.clock()
 local table_size = 0
 for _ in pairs(NameHash.table(NameHash.table_names())) do table_size = table_size + 1 end

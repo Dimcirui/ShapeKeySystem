@@ -789,7 +789,11 @@ local function build_sculpt_state()
         -- held_by: the key group option holding the key (value is then its fixed value)
         local kg = Sculpt.group_of(k.name)
         local held_by = k.held ~= nil and kg and { group = kg.name, option = kg.options[kg.value].name } or nil
-        keys[i] = { name = k.name, label = label_of(k.name), group = k.group, parts = U.copy(k.parts), part_labels = part_labels(k.parts),
+        local label = label_of(k.raw_name or k.name)
+        if k.raw_name then
+            label = label and (label .. " · " .. k.raw_name) or k.raw_name
+        end
+        keys[i] = { name = k.name, raw_name = k.raw_name, label = label, group = k.group, parts = U.copy(k.parts), part_labels = part_labels(k.parts),
                     value = Sculpt.effective(k), free_value = k.value,
                     default = k.default, overrides = held_by and {} or o, owner = k.owner,
                     locked = held_by ~= nil, mixed = k.owner == "expression", in_preset = k.in_preset == true,
@@ -812,7 +816,7 @@ local function build_sculpt_state()
         end
         for _, i in ipairs(g.key_indices) do
             local k = keys[i]
-            if k.label and seen[k.label] > 1 then k.label = I18n.f("%s（%s）", I18n.tr(k.label), k.name) end
+            if k.label and not k.raw_name and seen[k.label] > 1 then k.label = I18n.f("%s（%s）", I18n.tr(k.label), k.name) end
         end
     end
     sc.keys, sc.groups = keys, groups
@@ -826,7 +830,7 @@ local function build_sculpt_state()
             local list = {}
             for n, v in pairs(o.values) do
                 local k = index[n] and keys[index[n]]
-                list[#list + 1] = { name = n, label = k and k.label or label_of(n), value = v,
+                list[#list + 1] = { name = n, raw_name = k and k.raw_name, label = k and k.label or label_of(n), value = v,
                                     mixed = k and k.mixed or false, missing = k == nil }
             end
             table.sort(list, function(a, b) return a.name < b.name end)
@@ -1193,6 +1197,7 @@ local function rebuild_sculpt()
     end
     local manual = C.picked_sculpt(C.actor_choice(actor, C.parts))
     Sculpt.rebuild(C.instances or C.parts, owned, function(part_id) return sculpt_presets_of(part_id, manual) end)
+    if SKS.adapter.attach_display_names then SKS.adapter.attach_display_names(C.parts, Sculpt.K.keys) end
     link_base_keys()
     C.update_touch_map()
     -- the preset shown as "current": the one loaded by hand (until the worn parts change), else
@@ -3927,7 +3932,7 @@ function PUB.channels()
         local v, ctl = PUB.get(k.name)
         local parts = {}
         for i, p in ipairs(k.parts) do parts[i] = p end
-        out[#out + 1] = { name = k.name, parts = parts, value = v, controller = ctl,
+        out[#out + 1] = { name = k.name, raw_name = k.raw_name, label = k.display_label, parts = parts, value = v, controller = ctl,
                           expression = k.owner == "expression" }
     end
     return out

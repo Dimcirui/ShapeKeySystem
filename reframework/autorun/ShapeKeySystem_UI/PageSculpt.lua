@@ -187,7 +187,7 @@ local function key_row(ctx, k, x, y, w)
     else
         D.text_mid(title, x + 10, y + 3, 28, C.text, W.body(), nw - 16)
     end
-    if k.label then W.tooltip(L.f("形态键名：%s", k.name), x, y, nw, rh) end
+    if k.label then W.tooltip(L.f("形态键名：%s", k.raw_name or k.name), x, y, nw, rh) end
     local oy0 = (rh - 42) / 2   -- controls stay centred on the shorter row
     -- right-aligned buttons sized by their (translated) labels
     local f = W.small()
@@ -240,7 +240,7 @@ local function group_key_row(ctx, g, oi, k, x, y, w)
     local nw = max(150, w * 0.34)
     D.rect(x + 16, y, 1, h, C.line)
     local tw = D.text_mid(k.label or k.name, x + 26, y, h, k.missing and C.faint or C.text, W.small(), nw - 30)
-    if k.label then W.tooltip(L.f("形态键名：%s", k.name), x, y, nw, h) end
+    if k.label then W.tooltip(L.f("形态键名：%s", k.raw_name or k.name), x, y, nw, h) end
     -- an expression key still moves with the expression on top of its fixed value
     if k.mixed then W.chip("与表情冲突", x + 30 + tw, y + 5, C.warn, 20)
     elseif k.missing then D.text_mid("身上的部件没有这个形态键", x + 34 + tw, y, h, C.faint, W.small()) end

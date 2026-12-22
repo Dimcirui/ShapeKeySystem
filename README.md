@@ -15,12 +15,17 @@ RE 引擎游戏的 REFramework 插件，用于操控游戏内的形态键（或�
 | 游戏 | 适配器 | 表情数据来源 |
 |---|---|---|
 | 怪物猎人：荒野 | `ShapeKeySystem_Games/Wilds/` | fcParam 关节 |
+| 怪物猎人：崛起 / 曙光 | `ShapeKeySystem_Games/Rise/` | 本地猎人的面部骨骼 |
 | 鬼武者：剑之道 | `ShapeKeySystem_Games/Onimusha/` | `bsControl` 关节；通道名通过名字哈希反查 |
 | 生化危机4 重制版 | `ShapeKeySystem_Games/RE4R/` | 已适配里昂、艾达：面部骨骼姿态、眼球旋转与原生修正输入；缺失面骨时从 Motion 动画读取 |
 
 后续要适配的游戏见 #17。
 
 ## 功能
+
+《崛起》使用本分支的 `ShapeKeySystem_Native.dll` 时，捏脸界面可从 `natives/STM/player/mod/` 下的散装防具网格读取未知形态键的原名，无需另附名称表。勾选翻译后沿用 SKS 现有词库，缺少译名时只显示原名。未安装配套 DLL、文件仅在封包内或通道校验失败时，仍按原有词库和编号显示。
+
+对接插件可从 `ShapeKeySystemAPI.channels()` 的可选字段 `raw_name` 和 `label` 读取原名和中文翻译。读写、归还、预设和分组继续使用 `name`，即使该值是 `#XXXXXXXX`。替换同路径 MOD 后若游戏未重建组件，可手动重新扫描。
 
 - **表情驱动**：信号字典把各游戏的原始数据转换成通用的语义信号，再由表情配置映射到形态键。
 - **禁用骨骼表情**：荒野与 RE4R 可以固定面部表情骨骼，让表情由形态键表现，默认关闭。
