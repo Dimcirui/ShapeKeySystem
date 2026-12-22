@@ -60,18 +60,23 @@ local params = {left, right, jaw_l, jaw_r}
 local param_index = {}
 local removed = {}    -- native names whose parameter joint the head lacks
 for i, name in ipairs(params) do param_index[Hash.hash(name)] = 100 + i end
+local bone_clips = {}
 CLIP = {}             -- native name -> clip track value
 local mirrored, clip_passes, param_reads = false, 0, 0
 local info = {call = call, clear = function(self) self.motion = nil end}
 info.getAnimationTransform = function(self, hash, frame, data)
+    data.pose = bone_clips[hash]
+    if data.pose then return true end
     for name, v in pairs(CLIP) do
         if Hash.hash(name) == hash then data.value = v; return true end
     end
     return false
 end
-local data_obj = {call = call, clear = function(self) self.value = nil end,
-    get_ValidPosition = function(self) return self.value ~= nil end,
-    get_Position = function(self) return {x = self.value, y = 0, z = 0} end}
+local data_obj = {call = call, clear = function(self) self.value, self.pose = nil, nil end,
+    get_ValidRotation = function(self) return self.pose and self.pose.q ~= nil end,
+    get_Rotation = function(self) return self.pose.q end,
+    get_ValidPosition = function(self) return self.value ~= nil or self.pose and self.pose.p ~= nil end,
+    get_Position = function(self) return self.pose and self.pose.p or {x = self.value, y = 0, z = 0} end}
 sdk.create_instance = function(name)
     local o = name == "via.motion.MotionInfo" and info or data_obj
     o.add_ref = function(self) return self end
@@ -291,10 +296,16 @@ do
         get_Valid = function() return photo_valid end, get_DrawSelf = function() return true end,
         get_Transform = function() return PHOTO end}
     PHOTO.get_GameObject = function() return photo_go end
+    local selected, samples = -1, 0
+    local ctrl = {get_field = function(_, key)
+        return ({_CurrentBaseID=selected, _BaseBankID=7, _BaseObjectMotion=motion})[key]
+    end}
+    local player = {get_field = function(_, key) if key == "_FacialController" then return ctrl end end}
     local player_sig, with_player = A.signature(ROOT), sdk.get_managed_singleton
     sdk.get_managed_singleton = function(name)
         if name ~= "app.PhotoModeManager" then return with_player(name) end
         return {call = call, get_IsBoot = function() return booted end,
+            get_field = function(_, key) if key == "_PlayerPhotoObjectController" then return player end end,
             getPlayerGameObjectPhotoMode = function() return photo_go end}
     end
     check(R.find() == nil and A.primary_root() == nil and A.gate() == false,
@@ -304,7 +315,34 @@ do
         "photo mode drives the photo copy once it is built (a later lookup retries)")
     check(A.signature(ROOT) == "RE9 face unavailable" and A.signature(PHOTO) ~= player_sig
         and #A.parts(PHOTO, FACE) > 0, "entering photo mode changes the signature, so the photo copy is scanned")
+    check(R.photo_source(R.find()).root == ROOT and not R.find(ROOT),
+        "only the photo copy can borrow the hidden player's animation without binding it")
+    do
+        local saved = CLIP
+        local jaw = Signals.raw.parse("bone.jawOpen")
+        local rig = Signals.bind(FACE, {1, jaw})
+        motion.getMotionInfo = function(_, bank, id)
+            samples = samples + 1
+            CLIP = {[left] = id == 300 and .7 or .1}
+            bone_clips[Hash.hash("C_Jaw")] = {q={x=math.sin(math.rad(9.15)/2),y=0,z=0,w=math.cos(math.rad(9.15)/2)}}
+            return bank == 7 and id == selected
+        end
+        selected = 300
+        Signals.read(rig,P,1)
+        check(near(P[1],.7) and near(P[jaw],.5) and rig.native_sources[left]=="photo",
+            "photo clip overrides native values and bone poses together")
+        Signals.read(rig,P,1)
+        check(samples == 1, "unchanged photo selection reuses the static pose")
+        selected = 420
+        Signals.read(rig,P,1)
+        check(samples == 2 and near(P[1],.1), "switching expression samples the new photo clip")
+        selected, CLIP, bone_clips, motion.getMotionInfo = -1, saved, {}, nil
+        Signals.read(rig,P,1)
+        check(not rig.photo and rig.native_sources[left]=="parameter" and samples==2,
+            "none restores ordinary inputs without sampling an invalid clip")
+    end
     booted = false
+    check(not R.photo_source(R.find()), "photo source is discarded on exit")
     check(R.find() and R.find().root == ROOT and A.signature(ROOT) == player_sig,
         "leaving photo mode goes back to the player and rescans")
     sdk.get_managed_singleton = plain_singleton
@@ -463,6 +501,22 @@ end
 check(Bones.configure({eyeWideLeft=rule('LU','LL')}), "bone rules validate")
 local bv, angle = Bones.read(R.find(), 'eyeWideLeft')
 check(near(bv, 1) and near(angle, 35), "a bone measurement subtracts each joint's own nonidentity base pose")
+do
+    check(A.instance_auto_profile and A.hold_faces()[1] == FACE, "unbound RE9 heads support hold and instance profile fallback")
+    local native = {}
+    for _, name in ipairs({"L_Brow_01","C_Chin_02","R_UprLdEdge_02","L_Eye","Head_0","FacialJnt_Face","L_Brow_01_extra"}) do
+        native[#native+1] = {call=call,get_Name=function()return name end}
+    end
+    local face = {call=call,get_Joints=function()return {get_elements=function()return native end}end}
+    check(#A.expression_joints(face)==3 and #A.face_layers(FACE)>0, "hold excludes eye, head, helpers and accessory joints")
+    local hold = require("ShapeKeySystem_Core.FaceHold")
+    local active, sample = hold.active, hold.pose
+    hold.active = function()return true end
+    hold.pose = function(addr,name) if addr==FACE:get_address() and name=="LU" then return {}, q(11) end end
+    local _, captured = Bones.read(R.find(), 'eyeWideLeft')
+    hold.active, hold.pose = active, sample
+    check(near(captured,10), "bone driver reads the pose before hold")
+end
 local jq=poses.LU.value;poses.LU.value={x=-jq.x,y=-jq.y,z=-jq.z,w=-jq.w}
 check(near(Bones.read(R.find(),'eyeWideLeft'), 1), "quaternion sign changes leave the measurement unchanged")
 poses.LU.value={x=0,y=0,z=0,w=0}
@@ -472,12 +526,73 @@ poses.LU.value=jq
 check(not Bones.validate({jawOpen={lo=0,hi=0,terms={{bone='Jaw',axis={1,0,0}}}}}), "zero calibration ranges are rejected")
 check(not Bones.validate({jawOpen={lo=0,hi=1,terms={{bone='Jaw',axis={2,0,0}}}}}), "nonunit projection axes are rejected")
 local data = json.load_file('ShapeKeySystem/builtin/re9/leon.json')
-data.bone_fallbacks = {eyeWideLeft = rule('LU','LL')}; data.expression_fallbacks = {}
+do
+    check(Signals.configure(data), "stock bone rules configure for stripped heads")
+    local jaw, eye = Signals.raw.parse("bone.jawOpen"), Signals.raw.parse("bone.eyeBlinkLeft")
+    local h = Signals.bind(FACE, {jaw, eye})
+    bone_clips[Hash.hash("C_Jaw")] = {q=q(9.15)}
+    bone_clips[Hash.hash("L_UprLdEdge_02")] = {p={x=0,y=-.00375,z=0}}
+    bone_clips[Hash.hash("L_LwrLdEdge_02")] = {p={x=0,y=0,z=0}}
+    local before = clip_passes
+    Signals.read(h,P,1)
+    check(near(P[jaw],.5) and near(P[eye],.5), "missing facial joints use relative clip rotation and translation")
+    check(clip_passes == before + 1, "missing joints share one clip pass")
+    bone_clips = {}
+    Signals.read(h,P,1)
+    check(not h.bone_joints.C_Jaw, "missing tracks never reuse a prior pose")
+end
+data.bone_fallbacks = {eyeWideLeft = rule('LU','LL'), eyeBlinkLeft = rule('LU','LL'), jawOpen = rule('LU','LL')}; data.expression_fallbacks = {}
 check(Signals.configure(data), "a label measured from bones configures alongside native taps")
 local wide = Signals.raw.parse('eyeWideLeft')
 local bh = Signals.bind(FACE, {1, wide}); Signals.read(bh, P, 1)
 check(near(P[1], .8) and near(P[wide], 1) and bh.sources.eyeWideLeft == 'bones' and bh.sources.eyeBlinkLeft == 'native',
     "native taps and bone rules feed one read")
+do
+    local profile = require("ShapeKeySystem_Core.Profile")
+    local reads = require("ShapeKeySystem_Core.BoneReads")
+    local blink, jaw = profile.signals.by_name["blink.L"], profile.signals.by_name.jawOpen
+    local bone = A.raw.parse("bone.eyeBlinkLeft")
+    check(profile.signals.has_bone and A.raw.is_bone(bone) and not A.raw.is_bone(1)
+        and A.raw.label(bone) == "bone.eyeBlinkLeft" and blink.fallback[1] == bone,
+        "dictionary binds distinct native and bone keys")
+    local keys = profile.signal_keys(blink)
+    for _, k in ipairs(profile.signal_keys(jaw)) do keys[#keys + 1] = k end
+    local rig, raw = A.bind(FACE, keys), {}
+    local now, clock = 0, os.clock
+    os.clock = function() return now end
+    local jl, jr = NATIVE[jaw_l], NATIVE[jaw_r]
+    NATIVE[jaw_l], NATIVE[jaw_r] = 0, 0
+    local function sample(t)
+        now = t
+        A.read(rig, raw, 1)
+        return profile.signal_value(blink,raw), profile.signal_value(jaw,raw)
+    end
+    sample(0)
+    local eye, mouth = sample(.55)
+    check(near(eye,.8) and mouth>0 and mouth<1, "active eye keeps native priority while idle jaw fades in")
+    sample(.65)
+    eye, mouth = sample(.75)
+    check(near(mouth,1) and near(eye,.8), "jaw reaches full bone strength independently")
+    local other = A.bind(FACE, keys)
+    local other_raw = {}
+    A.read(other, other_raw, 1)
+    check(near(profile.signal_value(jaw,other_raw),0), "each face starts with an independent gate")
+    NATIVE[jaw_r] = .4
+    eye,mouth = sample(.8)
+    check(near(mouth,.4), "native jaw immediately takes priority without adding the bone value")
+    local before = param_reads
+    profile.game_raws_off = true
+    sample(.9)
+    check(param_reads == before and near(raw[1],0) and near(profile.signal_value(blink,raw,{0,1}),1),
+        "bone only skips native curves and ignores the gate")
+    profile.game_raws_off, reads.off = false, true
+    local lookup, n = FACE.getJointByName, 0
+    FACE.getJointByName = function(...) n=n+1; return lookup(...) end
+    sample(1)
+    check(n==0 and near(raw[bone],0) and near(raw[1],.8), "native only skips face joint reads and clears stale values")
+    FACE.getJointByName, reads.off, os.clock = lookup, false, clock
+    NATIVE[jaw_l], NATIVE[jaw_r] = jl, jr
+end
 data.expression_fallbacks = {eyeWideLeft = rule('LU')}
 check(not Signals.configure(data), "a label cannot be measured by two bone rules")
 data.taps.eyeBlinkLeft = {"HeadSkinned_blendShape.Unknown"}
@@ -579,6 +694,42 @@ do
     Actors.refresh(nil, true)
     check(A.primary_root() == other and A.additional_faces()[1] == FACE and Actors.player == "grace"
         and api.actor_of(FACE) == "leon", "Grace and partner Leon appear as different people")
+    local copy = object({get_address = function() return 310 end, get_Child = function() return face end})
+    local photo_go = make_go(copy, "PlayerPhotoObject", nil, nil, 311)
+    managers["app.PhotoModeManager"] = object({get_IsBoot = function() return true end,
+        getPlayerGameObjectPhotoMode = function() return photo_go end})
+    A.cache_begin()
+    check(A.primary_root() == copy and not R.find(other) and A.actor_of(face) == "grace"
+        and A.additional_faces()[1] == FACE and A.actor_of(FACE) == "leon",
+        "photo Grace replaces only the player while partner Leon stays on his own root")
+    check(R.photo_source(R.find()).root == other and not R.photo_source(R.find(ROOT)),
+        "partner Leon cannot borrow Grace's photo animation")
+    A.cache_end()
+    root_go.get_Draw = function() return false end
+    check(#A.additional_faces() == 0, "hidden partner is excluded in photo mode")
+    root_go.get_Draw = function() return true end
+    managers["app.PhotoModeManager"] = nil
+    check(A.primary_root() == other and A.additional_faces()[1] == FACE, "leaving photo mode restores both actors")
+    do
+        local profile = require("ShapeKeySystem_Core.Profile")
+        local old, oldBody = CHANNELS, CH40
+        CH40={"body_a","body_b","body_c","BodyKey"}
+        CHANNELS={old[1],old[2],old[3],old[4],"re9_background_a","re9_background_b","re9_background_c",old[8]}
+        json.dump_file("ShapeKeySystem/mods/profiles/re9_partner.json",{schema="sks.profile/1",channels={
+            {name=CHANNELS[5],group="eye",const=.33},{name=CHANNELS[6],group="mouth",const=.66},
+            {name=CHANNELS[7],group="mouth",const=.5}}})
+        profile.load_all()
+        SKS.call("select_actor",{id="grace"})
+        SKS.on_rebuilt()
+        ticks(180)
+        local found=false
+        for _, entry in ipairs(SKS.state.scene.additional.instances or {}) do
+            if entry.profile=="re9_partner" and entry.channels==3 then found=true end
+        end
+        check(found, "unbound partner uses its own matching profile while Grace is selected")
+        CHANNELS, CH40=old,oldBody
+        SKS.on_rebuilt()
+    end
     local revision, reads, slot, shown = 1, 0, 1, true
     list.get_address = function() return 101 end
     list.get_field = function(_, field) if field == "_version" then return revision end end
@@ -606,6 +757,149 @@ do
     perf.frame = perf.frame + 15
     check(partners() == 1, "in-place replacement is discovered on periodic refresh")
     root_go.get_Name, sdk.get_managed_singleton = name, plain
+end
+do
+    local original = sdk.get_managed_singleton
+    local function obj(o)
+        o.call = function(self, name) return self[name] end
+        o.get_field = o.call
+        o.get_address = function(self) return tostring(self) end
+        return o
+    end
+    local function test_actions(signals)
+        local saved, clock = sdk, os.clock
+        local now, hooks = 10, {}
+        os.clock = function() return now end
+        sdk = {
+            typeof=function(n) return n end,
+            find_type_definition=function() return {get_method=function(_,name) return name end} end,
+            hook=function(m,pre) hooks[m]=pre end, to_int64=function(x) return x end
+        }
+        signals.init()
+        local action, sub = obj({get_Hash=2959876627}), obj({get_Hash=4170644924})
+        local board = obj({get_ActionState=obj({get_Action=action}), get_SubActionState=obj({get_Action=sub})})
+        local parry = obj({get_IsJustParry=true})
+        local units = obj({ContainsKey=true, get_Item=parry})
+        local updater = obj({get_ActionBlackboardUnit=board,get_Blackboard=obj({_Units=units})})
+        updater.get_address=function() return 77 end
+        updater.get_Blackboard.get_field=updater.get_Blackboard.call
+        local player = obj({get_Updater=updater})
+        local function read() return signals.read(player) end
+        assert(not read().is_fatal_kick and not read().is_parry and read().parry==0)
+        action.get_Hash=3873251877
+        assert(read().is_parry and read().parry==2)
+        parry.get_IsJustParry=false
+        assert(read().parry==1)
+        action.get_Hash=4021829840
+        parry.get_IsJustParry=true
+        assert(read().is_fatal_kick and not read().is_big_parry)
+        local node=obj({get_MotionName="ch0100_ch4000g1600_Revolver_head_shot_die_F_c00"})
+        local layer=obj({getMotionNodeCount=1,["getMotionNode(System.UInt32)"]=node})
+        updater.get_Motion=obj({["getLayer(System.UInt32)"]=layer})
+        action.get_Hash=1001403660
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1340_shotgun3_head_shot_die_F"
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1440_machinegun3_head_shot_die_F_c00"
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1110_handgun_head_Shoot_die"
+        assert(read().melee_action==4 and read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1102_wall_head_Stomping_F_R_c00"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1101_wall_head_Stomping_F_L_c00"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1000_Axe_kneeling_down_Front_F"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1020_Axe_floor_down_Front_F"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1041_Axe00_Sneak_Kill_Front_L"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_Grapple_ch4000g1043_Axe00_Sneak_Kill_Front_VerB"
+        assert(read().melee_action==4 and not read().is_gun_finisher)
+        node.get_MotionName="ch0100_ch4000g1162_axe_pursuit_R"
+        assert(read().is_pursuit_melee and read().melee_action==4 and read().is_fatal_kill)
+        action.get_Hash=2154304614
+        assert(read().is_pursuit_melee and read().melee_action==1 and not read().is_fatal_kill)
+        action.get_Hash=1001403660
+        node.get_MotionName="ch0100_ch4000g0002_damage_bite_wp4000_escape_c08"
+        assert(read().melee_action==0 and not read().is_fatal_kill)
+        node.get_MotionName="ch0100_ch4000g0002_damage_bite_dead_c10"
+        assert(read().melee_action==0 and not read().is_fatal_kill)
+        node.get_MotionName="ch0100_ch0900g0040_EM_Axe_Kalambit_c00"
+        assert(read().melee_action==0)
+        action.get_Hash=2880481415
+        assert(read().is_dodging)
+        sub.get_Hash=946853737
+        assert(read().is_pump_action)
+        hooks.execDryFire({[2]=77})
+        assert(read().is_shoot_dry_fire)
+        updater.get_address=function() return 78 end
+        assert(not read().is_shoot_dry_fire)
+        updater.get_address=function() return 77 end
+        now=11
+        assert(not read().is_shoot_dry_fire)
+        assert(signals.read(nil).is_parry==nil)
+        sdk,os.clock=saved,clock
+    end
+    local path = "ShapeKeySystem_Games.RE9.ActionSignals"
+    local original_signals = package.loaded[path]
+    package.loaded[path] = nil
+    test_actions(require(path))
+    package.loaded[path] = original_signals
+    local hp = obj({get_CurrentHitPoint=484, get_CurrentMaximumHitPoint=1200, get_HitPointRatio=484/1200, get_Invincible=false})
+    local common = obj({get_IsCrouch=true, get_IsIdle=true, get_IsRun=false, get_EquipWeaponID=obj({["asValue()"]=103})})
+    local state = obj({get_CurrentBattleState=2, get_IsBattleState=false})
+    local ctx = obj({get_Common=common, get_GameObject=obj({get_Name="cp_A000"}), get_HitPoint=hp,
+        get_IsDead=false, get_HitPointVital=1, get_CurrentViewMode=0,
+        get_Updater=obj({get_BattleStateBlackboardUnit=state})})
+    local facial = obj({_CurrentBaseID=420})
+    local pm = obj({get_IsBoot=true, _PlayerPhotoObjectController=obj({_FacialController=facial})})
+    local manager = obj({getPlayerContextRefFast=ctx})
+    local managers = {["app.CharacterManager"]=manager, ["app.PhotoModeManager"]=pm,
+        ["app.TimelineEventMediator"]=obj({get_IsPlayingCutScene=false}),
+        ["app.GuiManager"]=obj({get_FigureView=obj({get_Active=false})})}
+    sdk.get_managed_singleton = function(name) return managers[name] end
+    local C = require("ShapeKeySystem_Core.Conditions")
+    check(#A.conditions.defs == 44 and C.defs.photo_expression, "RE9 adapter installs the condition catalog")
+    C.clear()
+    C.sample(1)
+    local v = C.V
+    check(near(v.hp_pct,484/12) and v.hp_vital==1 and v.is_invincible==false, "native health and vital")
+    check(v.is_idle and v.is_crouch and v.is_run==false and v.weapon_id==103, "independent actions and weapon ID")
+    check(v.is_battle==false and v.battle_phase==2 and v.player_character==0 and v.view_mode==0, "battle and player state")
+    check(C.eval_condition({type="photo_expression",value=420}) and not C.eval_condition({type="is_shooting",value=false}),
+        "photo selection and unavailable actions")
+    local aim={logic="OR",conditions={{type="hold_state",op="==",value=1},{type="is_wheel",value=true}}}
+    check(C.migrate(aim.conditions[2]) and aim.conditions[2].type=="is_hold_idle", "RE4 wheel maps to stationary aim")
+    local wanted={hp_change=true,hold_state=true,is_hold_idle=true}
+    common.get_IsHoldWalk, common.get_IsHoldIdle, common.get_IsHolding = true,false,true
+    hp.get_CurrentHitPoint=450
+    C.sample(2,wanted)
+    check(C.eval_rule(aim) and C.eval_condition({type="hp_change",op="==",value=1}), "RE4 moving aim and damage work with selective sampling")
+    common.get_IsHoldWalk,common.get_IsHoldIdle = false,true
+    C.sample(2,wanted,true)
+    check(C.eval_rule(aim) and v.hold_state==2 and v.hp_change==0, "standing aim and stable health")
+    common.get_IsHoldIdle=false
+    C.sample(2,wanted,true)
+    check(not C.eval_rule(aim) and v.hold_state==3, "raising the weapon does not trigger the aiming rule")
+    hp.get_CurrentHitPoint=440
+    C.sample(2,nil,true)
+    check(v.hp_decreased and not v.hp_increased, "damage is a one-sample event")
+    ctx.get_address=function() return "new" end
+    hp.get_CurrentHitPoint=600
+    C.sample(3)
+    check(not v.hp_increased, "changing player resets the health baseline")
+    C.sample(4,{is_idle=true})
+    check(v.is_idle and v.weapon_id==nil and v.hp_pct==nil, "only requested groups are sampled")
+    manager.getPlayerContextRefFast=nil
+    facial._CurrentBaseID=-1
+    C.sample(5)
+    check(v.photo_expression==-1 and v.is_photo_mode and v.is_idle==nil, "scene values survive an absent player")
+    pm.get_IsBoot=false
+    C.sample(6)
+    check(v.photo_expression==nil and v.is_photo_mode==false, "leaving photo mode clears the selection")
+    C.clear()
+    sdk.get_managed_singleton=original
 end
 print(string.format("RE9 %d assertions; FAILS: %d", assertions, failures))
 if failures > 0 then error("RE9 adapter tests failed") end

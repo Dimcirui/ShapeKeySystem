@@ -3,6 +3,7 @@
 -- no joint references or sampled extrema survive a read.
 local R = require('ShapeKeySystem_Games.RE9.Runtime')
 local B = require('ShapeKeySystem_Core.BoneSignals')
+local FaceHold = require('ShapeKeySystem_Core.FaceHold')
 local M = {}
 local finite = B.finite
 local rules = {}
@@ -85,12 +86,14 @@ function M.evaluate(head, rule, diagnostic, fallback, omitted, frame)
             if not joint or R.call(joint,'get_Name()')~=term.bone then state='joint_unavailable:'..term.bone
             else
                 pose = {source='bones'}
+                local pos, rot
+                if FaceHold.active() then pos, rot = FaceHold.pose(head.face:get_address(), term.bone) end
                 if kind=='rot'or diagnostic then
                     pose.base_rotation=quaternion(R.call(joint,'get_BaseLocalRotation()'))
-                    pose.rotation=quaternion(R.call(joint,'get_LocalRotation()'))
+                    pose.rotation=quaternion(rot or R.call(joint,'get_LocalRotation()'))
                 end
                 if kind=='pos'or diagnostic then
-                    pose.position=position(R.call(joint,'get_LocalPosition()'))
+                    pose.position=position(pos or R.call(joint,'get_LocalPosition()'))
                     pose.base_position=position(R.call(joint,'get_BaseLocalPosition()'))
                 end
                 if kind=='rot'and not(pose.base_rotation and pose.rotation)

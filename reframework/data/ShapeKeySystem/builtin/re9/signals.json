@@ -5,11 +5,15 @@
     {
       "name": "blink.L",
       "raw": "eyeBlinkLeft",
+      "fallback_group": "eye.L",
+      "fallback": "bone.eyeBlinkLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "blink.R",
       "raw": "eyeBlinkRight",
+      "fallback_group": "eye.R",
+      "fallback": "bone.eyeBlinkRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
@@ -25,161 +29,221 @@
     {
       "name": "eyeSquint.L",
       "raw": "eyeSquintLeft",
+      "fallback_group": "eye.L",
+      "fallback": "bone.eyeSquintLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "eyeSquint.R",
       "raw": "eyeSquintRight",
+      "fallback_group": "eye.R",
+      "fallback": "bone.eyeSquintRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browBring.L",
       "raw": "re9BrowInLeft",
+      "fallback_group": "brow",
+      "fallback": "bone.re9BrowInLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browBring.R",
       "raw": "re9BrowInRight",
+      "fallback_group": "brow",
+      "fallback": "bone.re9BrowInRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browDown.L",
       "raw": "browDownLeft",
+      "fallback_group": "brow",
+      "fallback": "bone.browDownLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browDown.R",
       "raw": "browDownRight",
+      "fallback_group": "brow",
+      "fallback": "bone.browDownRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browInnerUp.L",
       "raw": "browInnerUp",
+      "fallback_group": "brow",
+      "fallback": "bone.browInnerUp",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browInnerUp.R",
       "raw": "browInnerUp",
+      "fallback_group": "brow",
+      "fallback": "bone.browInnerUp",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browOuterUp.L",
       "raw": "browOuterUpLeft",
+      "fallback_group": "brow",
+      "fallback": "bone.browOuterUpLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "browOuterUp.R",
       "raw": "browOuterUpRight",
+      "fallback_group": "brow",
+      "fallback": "bone.browOuterUpRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "sneer.L",
       "raw": "noseSneerLeft",
+      "fallback_group": "nose.L",
+      "fallback": "bone.noseSneerLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "sneer.R",
       "raw": "noseSneerRight",
+      "fallback_group": "nose.R",
+      "fallback": "bone.noseSneerRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "upperLipUp.L",
       "raw": "mouthUpperUpLeft",
+      "fallback_group": "upperLip",
+      "fallback": "bone.mouthUpperUpLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "upperLipUp.R",
       "raw": "mouthUpperUpRight",
+      "fallback_group": "upperLip",
+      "fallback": "bone.mouthUpperUpRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "smileMinor.L",
       "raw": "mouthSmileLeft",
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthSmileLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "smileMinor.R",
       "raw": "mouthSmileRight",
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthSmileRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "smile.L",
       "raw": "mouthSmileLeft",
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthSmileLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "smile.R",
       "raw": "mouthSmileRight",
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthSmileRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "dimple.L",
       "raw": "mouthDimpleLeft",
+      "fallback_group": "mouthCorner.L",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "dimple.R",
       "raw": "mouthDimpleRight",
+      "fallback_group": "mouthCorner.R",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "stretch.L",
       "raw": "mouthStretchLeft",
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthStretchLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "stretch.R",
       "raw": "mouthStretchRight",
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthStretchRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "frown.L",
       "raw": "mouthFrownLeft",
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthFrownLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "frown.R",
       "raw": "mouthFrownRight",
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthFrownRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "lowerLipDown.L",
       "raw": "mouthLowerDownLeft",
+      "fallback_group": "lowerLip",
+      "fallback": "bone.mouthLowerDownLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "lowerLipDown.R",
       "raw": "mouthLowerDownRight",
+      "fallback_group": "lowerLip",
+      "fallback": "bone.mouthLowerDownRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "funnel.L",
       "raw": "mouthFunnel",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthFunnel",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "funnel.R",
       "raw": "mouthFunnel",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthFunnel",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "press.L",
       "raw": "mouthPressLeft",
+      "fallback_group": "mouth",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "press.R",
       "raw": "mouthPressRight",
+      "fallback_group": "mouth",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "mouthMove.left",
       "raw": "mouthLeft",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "mouthMove.right",
       "raw": "mouthRight",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
@@ -195,11 +259,15 @@
     {
       "name": "chinRaise",
       "raw": "mouthShrugLower",
+      "fallback_group": "lowerLip",
+      "fallback": "bone.mouthShrugLower",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "jawOpen",
       "raw": "jawOpen",
+      "fallback_group": "jaw",
+      "fallback": "bone.jawOpen",
       "note": "取自 RE9 原生面部数值"
     },
     {
@@ -210,11 +278,13 @@
     {
       "name": "upperLipRoll",
       "raw": "mouthRollUpper",
+      "fallback_group": "upperLip",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "lowerLipRoll",
       "raw": "mouthRollLower",
+      "fallback_group": "lowerLip",
       "note": "取自 RE9 原生面部数值"
     },
     {
@@ -290,21 +360,29 @@
     {
       "name": "cheekSquint.L",
       "raw": "cheekSquintLeft",
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.cheekSquintLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "cheekSquint.R",
       "raw": "cheekSquintRight",
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.cheekSquintRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "funnelTogether.L",
       "raw": "mouthPucker",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthPucker",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "funnelTogether.R",
       "raw": "mouthPucker",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthPucker",
       "note": "取自 RE9 原生面部数值"
     },
     {
@@ -1315,61 +1393,85 @@
     {
       "name": "LwrLpDprs_00_L",
       "raw": "mouthLowerDownLeft",
+      "fallback_group": "lowerLip",
+      "fallback": "bone.mouthLowerDownLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "LwrLpDprs_00_R",
       "raw": "mouthLowerDownRight",
+      "fallback_group": "lowerLip",
+      "fallback": "bone.mouthLowerDownRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "LwrLpDprs_03_L",
       "raw": "mouthLowerDownLeft",
+      "fallback_group": "lowerLip",
+      "fallback": "bone.mouthLowerDownLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "LwrLpDprs_03_R",
       "raw": "mouthLowerDownRight",
+      "fallback_group": "lowerLip",
+      "fallback": "bone.mouthLowerDownRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "LpPush_00_L",
       "raw": "mouthPucker",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthPucker",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "LpPush_00_R",
       "raw": "mouthPucker",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthPucker",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "LpPush_01_L",
       "raw": "mouthPucker",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthPucker",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "LpPush_01_R",
       "raw": "mouthPucker",
+      "fallback_group": "mouth",
+      "fallback": "bone.mouthPucker",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "MouthW_00_L",
       "raw": "mouthStretchLeft",
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthStretchLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "MouthW_00_R",
       "raw": "mouthStretchRight",
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthStretchRight",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "MouthW_01_L",
       "raw": "mouthStretchLeft",
+      "fallback_group": "mouthCorner.L",
+      "fallback": "bone.mouthStretchLeft",
       "note": "取自 RE9 原生面部数值"
     },
     {
       "name": "MouthW_01_R",
       "raw": "mouthStretchRight",
+      "fallback_group": "mouthCorner.R",
+      "fallback": "bone.mouthStretchRight",
       "note": "取自 RE9 原生面部数值"
     },
     {

@@ -15,6 +15,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,15 +52,18 @@ typedef struct {
 #pragma pack(pop)
 
 typedef struct {
-    REFrameworkMethodHandle layer_count, layer, generation, mask_bits, mask_info;
-    REFrameworkMethodHandle node_count, node, rate, mode, mask_id;
+    REFrameworkMethodHandle layer_count, layer, generation;
+    REFrameworkMethodHandle node_count, node, rate, mode;
     REFrameworkMethodHandle weight, frame, motion_info, motion_name, mirrored;
     REFrameworkMethodHandle info_clear, transform;
     REFrameworkMethodHandle data_clear, valid_position, valid_rotation, position, rotation;
+    /* RE4 raw nodes have joint masks. RE9 exposes regular nodes without that API. */
+    REFrameworkMethodHandle mask_bits, mask_info, mask_id;
     REFrameworkMethodHandle mask_hash, mask_trans, mask_rot;
     REFrameworkMethodHandle array_length, array_get;
 } Methods;
 static Methods M;
+static bool regular_nodes;
 static int methods_state;   /* 0 unresolved, 1 ok, -1 missing */
 static char methods_error[160];
 
@@ -83,6 +87,11 @@ static int resolve_methods(void)
     m.mask_info = find("via.motion.Motion", "getJointMaskInfo(System.UInt32)");
     m.node_count = find("via.motion.TreeLayer", "getRawMotionNodeCount");
     m.node = find("via.motion.TreeLayer", "getRawMotionNode(System.UInt32)");
+    regular_nodes = !m.node_count && !m.node;
+    if (regular_nodes) {
+        m.node_count = find("via.motion.TreeLayer", "getMotionNodeCount");
+        m.node = find("via.motion.TreeLayer", "getMotionNode(System.UInt32)");
+    }
     m.rate = find("via.motion.TreeLayer", "get_BlendRate");
     m.mode = find("via.motion.TreeLayer", "get_BlendMode");
     m.mask_id = find("via.motion.TreeLayer", "get_ActiveJointMaskID");
@@ -105,7 +114,8 @@ static int resolve_methods(void)
     m.array_length = find("System.Array", "get_Length");
     m.array_get = find("System.Array", "GetValue(System.Int32)");
     REFrameworkMethodHandle *all = (REFrameworkMethodHandle *)&m;
-    for (size_t i = 0; i < sizeof(m) / sizeof(*all); ++i) {
+    size_t required = regular_nodes ? offsetof(Methods, mask_bits) : sizeof(m);
+    for (size_t i = 0; i < required / sizeof(*all); ++i) {
         if (!all[i]) { methods_state = -1; return methods_state; }
     }
     M = m;
@@ -316,7 +326,7 @@ static int read_pose(Binding *b, void *motion, void *info, void *data, int blink
         if (!call0(M.mode, layer, &r)) continue;
         uint32_t mode = r.dword;
         if (nodes > 128 || !finite(rate) || rate <= 0 || (mode != 0 && mode != 1)) continue;
-        Mask *mask = layer_mask(b, motion, layer, li, generation, have_generation);
+        Mask *mask = regular_nodes ? &b->mask[li] : layer_mask(b, motion, layer, li, generation, have_generation);
         memset(sums, 0, sizeof(Sum) * count);
         for (uint32_t ni = 0; ni < nodes && ni < 32; ++ni) {
             if (!call_u32(M.node, layer, ni, &r) || !r.ptr) continue;
@@ -331,7 +341,7 @@ static int read_pose(Binding *b, void *motion, void *info, void *data, int blink
             if (!call(M.motion_info, node, args, 1, &r) || r.byte == 0) continue;
             bool mirrored = call0(M.mirrored, node, &r) && r.byte != 0;
             int role = 0;   /* 0 other, 1 blink, 2 lip-sync */
-            if (call0(M.motion_name, node, &r)) {
+            if (!regular_nodes && call0(M.motion_name, node, &r)) {
                 if (string_contains(r.ptr, "_blink_")) role = 1;
                 else if (string_contains(r.ptr, "_LipSync_")) role = 2;
             }
