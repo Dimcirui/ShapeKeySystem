@@ -7,7 +7,9 @@ local R = require("ShapeKeySystem_Games.RE9.Runtime")
 local Signals = require("ShapeKeySystem_Games.RE9.Signals")
 local Input = require("ShapeKeySystem_Games.RE9.Input")
 local Eyes = require('ShapeKeySystem_Games.RE9.Eyes')
+local MeshNames = require("ShapeKeySystem_Games.MeshNames")
 local A = {id = "re9", name = "Resident Evil Requiem", strict_bounds = true, hash_names = true,
+    complete_names = MeshNames.complete, attach_display_names = MeshNames.attach_completed,
     hash_item_only = true, rewrite_active_weights = true, scene_search = false, scoped_bindings = true,
     instance_auto_profile = true,
     active_sculpt = true, batch_weights = true, native_write = true,

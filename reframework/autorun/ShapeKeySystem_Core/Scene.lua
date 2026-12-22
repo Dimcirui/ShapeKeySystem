@@ -166,6 +166,7 @@ local function read_parts(parent, known, face)
                 local entry = stamp and channel_cache[mesh]
                 if not entry or entry.n ~= n or entry.stamp ~= stamp or entry.known ~= known or entry.adapter ~= A then
                     local names = channel_names(mesh, n, known)
+                    local recovered = A.complete_names and A.complete_names(mesh, n, names)
                     local writable, any = A.channel_writable, false
                     local context = A.write_context and A.write_context(mesh)
                     for i, name in ipairs(names) do
@@ -175,13 +176,13 @@ local function read_parts(parent, known, face)
                     local sorted = {}
                     for i, name in ipairs(names) do sorted[i] = name end
                     table.sort(sorted)
-                    entry = {names = names, n = n, stamp = stamp, known = known, adapter = A,
+                    entry = {names = names, recovered = recovered, n = n, stamp = stamp, known = known, adapter = A,
                         fingerprint = U.fnv(table.concat(sorted, "\n")), layout = U.fnv(table.concat(names, "\n")), has_writable = any,
                         matches = setmetatable({}, {__mode = "k"})}
                     if stamp then channel_cache[mesh] = entry end
                 end
                 local id = A.part_id and A.part_id(child, parent, face, mesh) or cname
-                parts[#parts + 1] = {id = id, mesh = mesh, names = entry.names, n = n,
+                parts[#parts + 1] = {id = id, mesh = mesh, names = entry.names, n = n, recovered = entry.recovered,
                     fingerprint = entry.fingerprint, layout = entry.layout, has_writable = entry.has_writable,
                     metadata = A.cache_channels and entry or nil}
             end

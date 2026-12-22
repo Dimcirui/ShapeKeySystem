@@ -44,9 +44,9 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw "test build failed" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "native tests failed" }
-    $riseTest = Join-Path $build "test_rise_names.exe"
-    & $Gcc @cflags -o $riseTest (Join-Path $here "sks_native\test_rise_names.c") @core -static
-    if ($LASTEXITCODE -ne 0) { throw "Rise name test build failed" }
-    & $riseTest
-    if ($LASTEXITCODE -ne 0) { throw "Rise name tests failed" }
+    $meshTest = Join-Path $build "test_mesh_names.exe"
+    & $Gcc @cflags -o $meshTest (Join-Path $here "sks_native\test_mesh_names.c") @core -static
+    if ($LASTEXITCODE -ne 0) { throw "Mesh name test build failed" }
+    & $meshTest
+    if ($LASTEXITCODE -ne 0) { throw "Mesh name tests failed" }
 }

@@ -18,6 +18,7 @@ local Profile = require("ShapeKeySystem_Core.Profile")
 
 local A = {
     id = "onimusha_wots",
+    attach_display_names = require("ShapeKeySystem_Games.MeshNames").attach,
     name = "Onimusha: Way of the Sword",
     terms = { primary = "主角色", part = "部件" },
     input = require("ShapeKeySystem_Games.Onimusha.Input"),

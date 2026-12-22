@@ -359,6 +359,25 @@ end
 local ok,code,msg=SKS.call("set_profile",{id="synthetic"})
 check(ok,"synthetic exact-name profile selected: "..tostring(msg))
 local function ticks(n) for _=1,n do CB.tick() end end
+do
+    local last, old = CHANNELS[#CHANNELS], sks_native
+    CHANNELS[#CHANNELS] = "LooseOnly_116"
+    sks_native = {mesh_names = function(path, n)
+        if not path:find("cha000_10.mesh", 1, true) or n ~= #CHANNELS then return end
+        local out = {}
+        for i=n,1,-1 do out[#out+1] = CHANNELS[i] end
+        return out, "stamp"
+    end}
+    ticks(100)
+    local found, forbidden
+    for _, row in ipairs(ShapeKeySystemAPI.channels()) do
+        if row.name == "LooseOnly_116" then found = row.raw_name end
+        if row.name == CHANNELS[1] then forbidden = true end
+    end
+    check(found == "LooseOnly_116" and not forbidden, "loose mesh resolves a custom channel before native filtering")
+    CHANNELS[#CHANNELS], sks_native = last, old
+    SKS.call("rescan")
+end
 ticks(100)
 check(not SKS.state.debug.status:find("error",1,true), "tick completes without an error status")
 check(#SKS.state.scene.rigs==1 and SKS.state.scene.rigs[1].primary, "custom face root produces primary rig")

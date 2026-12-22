@@ -1,12 +1,11 @@
--- Loose .mesh names are display metadata only. Never feed them to known_names,
--- Sculpt.key_of, expression matching, group resolution or the external controller.
 local Hash = require("ShapeKeySystem_Core.NameHash")
 local Labels = require("ShapeKeySystem_Core.Labels")
 local M = {}
-local cache = {}
+local cache = setmetatable({}, {__mode = "v"})
 
 local function resolve(part, read, next_cache)
     local path = part.mesh:call("getMesh"):call("get_ResourcePath"):gsub("\\", "/"):lower()
+    path = path:gsub("^@?/?", ""):gsub("^natives/stm/", ""):gsub("%.mesh%.%d+$", ".mesh")
     local entry = cache[path]
     local names, stamp = read(path, part.n, entry and entry.stamp)
     if names == false and entry and entry.stamp == stamp then
@@ -22,7 +21,12 @@ local function resolve(part, read, next_cache)
     else
         return
     end
-    next_cache[path] = entry
+    if next_cache then
+        next_cache[path] = entry
+    else
+        -- RE9 rebuilds channel lists without a per-renderer cache.
+        cache[path] = entry
+    end
     local seen = {}
     for _, name in ipairs(part.names) do
         -- NameHash.names_of returns either the exact matched spelling or #XXXXXXXX.
@@ -33,9 +37,43 @@ local function resolve(part, read, next_cache)
     return entry.by_id
 end
 
+-- RE4 and RE9 discard unresolved hashes before sculpt keys exist. Only fill those
+-- gaps, then let the adapter reject native names and protected indices as usual.
+function M.complete(mesh, n, names)
+    local native = rawget(_G, "sks_native")
+    local read = type(native) == "table" and native.mesh_names
+    if not read then return end
+    for _, name in ipairs(names) do
+        if name:sub(1,1) == "#" then
+            local ok, by_id = pcall(resolve, {mesh=mesh, n=n, names=names}, read)
+            if not ok or not by_id then return end
+            local recovered = {}
+            for i, id in ipairs(names) do
+                if id:sub(1,1) == "#" then
+                    names[i] = by_id[id]
+                    recovered[names[i]] = true
+                end
+            end
+            return recovered
+        end
+    end
+end
+
+function M.attach_completed(parts, keys)
+    local recovered = {}
+    for _, part in ipairs(parts) do
+        for name in pairs(part.recovered or {}) do recovered[name] = true end
+    end
+    for _, k in ipairs(keys) do
+        k.raw_name = recovered[k.name] and k.name or nil
+        k.display_label = Labels.of(k.name)
+    end
+end
+
+-- Rise and Onimusha already accept #XXXXXXXX in presets and external controls.
 function M.attach(parts, keys)
     local native = rawget(_G, "sks_native")
-    local read = type(native) == "table" and native.rise_names
+    local read = type(native) == "table" and (native.mesh_names or native.rise_names)
     local next_cache, by_part = {}, {}
     for _, part in ipairs(parts or {}) do
         if read then

@@ -30,7 +30,7 @@ local A = {
     conditions = Cond,
     terms = { primary = "猎人", part = "防具" },
     hash_names = true, hash_item_only = true,
-    attach_display_names = require("ShapeKeySystem_Games.Rise.MeshNames").attach,
+    attach_display_names = require("ShapeKeySystem_Games.MeshNames").attach,
     scene_search = false,
     inspect_before_scan = true,
     raw = B.raw, read = B.read,
