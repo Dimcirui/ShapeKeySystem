@@ -186,7 +186,18 @@ positions[3].z, positions[9].x, positions[12].x = 0.01, 0.005, 0.004
 ticks(5)
 check(math.abs((WEIGHTS[4] or 0) - 1) < 1e-6 and math.abs((WEIGHTS[5] or 0) - 0.5) < 1e-6
     and math.abs((WEIGHTS[6] or 0) - 0.4) < 1e-6, "bsControl blink, jaw and smile drive ARKit mesh channels")
+sks_native = {mesh_names = function(path, n)
+    if path == "art/model/character/ch0/ch001_00/10/ch001_00_10.mesh" and n == #CHANNELS then
+        return CHANNELS, "stamp"
+    end
+end}
 SKS.call("sculpt_scan"); ticks(5)
+local resolved
+for _, row in ipairs(ShapeKeySystemAPI.channels()) do
+    if row.name == names[4] then resolved = row.raw_name end
+end
+check(resolved == "Mystery_key", "loose names keep the Onimusha hash binding")
+sks_native = nil
 local by = {}
 for _, key in ipairs(SKS.state.sculpt.keys) do by[key.name] = key end
 check(by.eye_close and by.mouth_a1 and by.Waist_thin, "sculpt lists the face mesh's resolved keys")

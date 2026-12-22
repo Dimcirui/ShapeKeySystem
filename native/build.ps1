@@ -1,10 +1,10 @@
 <#
 Build the native REFramework plugins into reframework\plugins\, where deploy.ps1 and package.ps1
 pick them up: ShapeKeySystem_Mocap.dll (in-game UDP receiver for 面捕) and ShapeKeySystem_Native.dll
-(engine reads too call-heavy for Lua; RE4R, Wilds and RE9).
+(engine reads for RE4R, Wilds and RE9, plus loose armor mesh names for Rise).
 
   build.ps1          build the DLL
-  build.ps1 -Test    also build and run the offline test (parsers + Lua table over loopback UDP)
+  build.ps1 -Test    also run the offline mocap and Rise mesh tests
 
 Needs MinGW-w64 gcc (x86_64) on PATH. Lua 5.4.3 is compiled in: it must be the release REFramework
 itself uses, because the plugin's Lua API calls run on REFramework's Lua state.
@@ -44,4 +44,9 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw "test build failed" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "native tests failed" }
+    $meshTest = Join-Path $build "test_mesh_names.exe"
+    & $Gcc @cflags -o $meshTest (Join-Path $here "sks_native\test_mesh_names.c") @core -static
+    if ($LASTEXITCODE -ne 0) { throw "Mesh name test build failed" }
+    & $meshTest
+    if ($LASTEXITCODE -ne 0) { throw "Mesh name tests failed" }
 }

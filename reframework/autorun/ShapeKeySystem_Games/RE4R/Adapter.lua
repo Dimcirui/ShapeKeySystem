@@ -18,7 +18,9 @@ local Cutscene = require("ShapeKeySystem_Games.RE4R.Cutscene")
 local ActorSearch = require("ShapeKeySystem_Games.RE4R.ActorSearch")
 local FaceMirror = require("ShapeKeySystem_Games.FaceMirror")
 local L = require("ShapeKeySystem_Core.I18n")
+local MeshNames = require("ShapeKeySystem_Games.MeshNames")
 local A = { id = "re4", name = "Resident Evil 4", strict_bounds = true, hash_names = true, hash_item_only = true,
+    complete_names = MeshNames.complete, attach_display_names = MeshNames.attach_completed,
     rewrite_active_weights = false, scene_search = false, scoped_bindings = true,
     active_sculpt = false, batch_weights = true, native_write = true, cache_channels = true, inspect_before_scan = true, skip_empty_actors = true,
     instance_auto_profile = true,

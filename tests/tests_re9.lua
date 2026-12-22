@@ -423,6 +423,25 @@ do
         "zero-count scan candidates are not writable")
 end
 check(body_count == 0 and not A.channel_writable("BodyKey", m40, 3), "no direct write before body initialization")
+do
+    local last, old = CHANNELS[#CHANNELS], sks_native
+    CHANNELS[#CHANNELS] = "LooseOnly_116"
+    sks_native = {mesh_names = function(path, n)
+        if not path:find("ch0100_10_00.mesh", 1, true) or n ~= #CHANNELS then return end
+        local out = {}
+        for i=n,1,-1 do out[#out+1] = CHANNELS[i] end
+        return out, "stamp"
+    end}
+    ticks(100)
+    local found, forbidden
+    for _, row in ipairs(ShapeKeySystemAPI.channels()) do
+        if row.name == "LooseOnly_116" then found = row.raw_name end
+        if row.name == CHANNELS[1] then forbidden = true end
+    end
+    check(found == "LooseOnly_116" and not forbidden, "loose mesh resolves a custom channel before native filtering")
+    CHANNELS[#CHANNELS], sks_native = last, old
+    SKS.call("rescan")
+end
 ticks(100)
 check(body_count == #CH40 and preparations == 1, "first scan initializes the body once")
 check(#SKS.state.scene.rigs == 1 and #SKS.state.scene.parts == 2, "Core scans one rig with the head and part 40")

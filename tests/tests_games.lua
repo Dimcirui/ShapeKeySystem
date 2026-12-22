@@ -102,11 +102,26 @@ do
     sdk.to_managed_object, sdk.create_managed_string, sks_native = saved, saved_string, nil
 end
 check(Games.pick("unsupported_test_game") == nil and Games.pick(nil) == nil, "an unknown game picks nothing")
+check(not Wilds.complete_names and not Wilds.attach_display_names, "Wilds keeps engine channel names")
 local Onimusha = Games.pick("onimusha_wots")
 check(Onimusha and Onimusha.raw and Onimusha.bind and Onimusha.read,
     "onimusha_wots picks the bsControl adapter")
 -- face mirror: Wilds, RE4R and Onimusha each build their own, with their own joints
 local RE4 = Games.pick("re4")
+do
+    local H = require("ShapeKeySystem_Core.NameHash")
+    local mesh = {call=function() return {call=function() return "@/Character/ch/head.mesh.250925211" end} end}
+    local id = H.label(H.hash("CustomKey"))
+    local saved = sks_native
+    for _, adapter in ipairs({RE4, Games.pick("re9")}) do
+        local names = {"Known", id}
+        sks_native = {}
+        check(not adapter.complete_names(mesh, 2, names) and names[2] == id, "old DLL keeps unknown hashes")
+        sks_native = {mesh_names=function() return {"CustomKey", "Other"}, "a" end}
+        check(not adapter.complete_names(mesh, 2, names) and names[2] == id, "one mismatched hash rejects the entire mesh")
+    end
+    sks_native = saved
+end
 check(Wilds.face_mirror and RE4 and RE4.face_mirror and Wilds.face_mirror ~= RE4.face_mirror
     and Wilds.face_mirror.view.binds[4].id == "COG" and RE4.face_mirror.view.binds[4].id == "Hip"
     and Wilds.face_mirror.view.binds[2].id == "Neck_0" and RE4.face_mirror.cfg.rigs.Neck_0

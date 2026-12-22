@@ -23,6 +23,7 @@
 #include "API.h"
 #include "lua.h"
 #include "lauxlib.h"
+#include "mesh_names.h"
 
 #define EXPORT __declspec(dllexport)
 #define REQUIRED_LUA "$LuaVersion: Lua 5.4.3 "
@@ -35,6 +36,7 @@
 static const REFrameworkPluginFunctions *ref_fn;
 static const REFrameworkSDKData *sdk;
 static int lua_ok = -1;
+static bool names_only;
 
 /* ---------------------------------------------------------------- engine calls */
 #pragma pack(push, 1)
@@ -1130,6 +1132,13 @@ static int l_now(lua_State *L)
 
 static void sks_register(lua_State *L)
 {
+    if (names_only) {
+        lua_newtable(L);
+        lua_pushcfunction(L, l_mesh_names);
+        lua_setfield(L, -2, !strcmp(active_mesh_format->game, "MHRISE") ? "rise_names" : "mesh_names");
+        lua_setglobal(L, "sks_native");
+        return;
+    }
     static const luaL_Reg fns[] = { { "version", l_version }, { "pose_bind", l_pose_bind },
         { "pose_free", l_pose_free }, { "pose_read", l_pose_read }, { "write_weights", l_write_weights },
         { "motion_meshes", l_motion_meshes }, { "motion_joints", l_motion_joints }, { "motion_curves", l_motion_curves },
@@ -1139,6 +1148,10 @@ static void sks_register(lua_State *L)
         { NULL, NULL } };
     lua_newtable(L);
     luaL_setfuncs(L, fns, 0);
+    if (active_mesh_format) {
+        lua_pushcfunction(L, l_mesh_names);
+        lua_setfield(L, -2, "mesh_names");
+    }
     lua_setglobal(L, "sks_native");
 }
 
@@ -1199,8 +1212,10 @@ EXPORT bool reframework_plugin_initialize(const REFrameworkPluginInitializeParam
     ref_fn = param->functions;
     sdk = param->sdk;
     const char *game = param->version ? param->version->game_name : NULL;
-    if (!sdk || !game || (strcmp(game, "RE4") != 0 && strcmp(game, "MHWILDS") != 0 && strcmp(game, "RE9") != 0))
-        return true;   /* RE4R, Wilds and RE9 for now: elsewhere SKS keeps its Lua paths */
+    if (!sdk || !game) return true;
+    active_mesh_format = mesh_format(game);
+    if (!active_mesh_format && strcmp(game, "MHWILDS") != 0) return true;
+    names_only = !_stricmp(game, "MHRISE") || !_stricmp(game, "ONIMUSHA_WOTS");
     lua_ok = host_lua_matches(param->reframework_module);
     if (!lua_ok) {
         ref_fn->log_error("[ShapeKeySystem_Native] REFramework does not use Lua 5.4.3: not registering sks_native");
