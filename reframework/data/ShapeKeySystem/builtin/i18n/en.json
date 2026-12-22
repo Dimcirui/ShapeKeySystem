@@ -3,6 +3,7 @@
  "lang": "en",
  "note": "Script text: the key is the Chinese text exactly as in the Lua source (I18n.lua). untranslated: Chinese literals that are ids, logs or language names and stay as they are.",
  "strings": {
+  "RE9 支持形态键与骨骼双驱动、拍照表情和战斗条件": "RE9 supports combined shape key and bone mapping, photo mode expressions and combat conditions",
   "枪械处决": "Gun finisher",
   "退壳上膛": "Cycle action",
   "紧急回避": "Emergency evasion",

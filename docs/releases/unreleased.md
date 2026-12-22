@@ -1,4 +1,4 @@
-# ShapeKeySystem 未发布
+# ShapeKeySystem 1.30.0
 
 ## 新增
 
