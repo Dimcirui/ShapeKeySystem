@@ -12,6 +12,7 @@ local A = {id = "re9", name = "Resident Evil Requiem", strict_bounds = true, has
     active_sculpt = true, batch_weights = true, native_write = true,
     terms = {primary = "主角色", part = "部件"}, raw = Signals.raw, read = Signals.read,
     channel_writable = Signals.writable, write_context = Signals.write_context,
+    conditions = require("ShapeKeySystem_Games.RE9.Conditions"),
     native_snapshot = Signals.snapshot, input = Input}
 function A.primary_root() return R.root() end
 function A.primary_ready() return R.find() ~= nil end

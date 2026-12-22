@@ -722,5 +722,55 @@ do
     check(partners() == 1, "in-place replacement is discovered on periodic refresh")
     root_go.get_Name, sdk.get_managed_singleton = name, plain
 end
+do
+    local original = sdk.get_managed_singleton
+    local function obj(o)
+        o.call = function(self, name) return self[name] end
+        o.get_field = o.call
+        o.get_address = function(self) return tostring(self) end
+        return o
+    end
+    local hp = obj({get_CurrentHitPoint=484, get_CurrentMaximumHitPoint=1200, get_HitPointRatio=484/1200, get_Invincible=false})
+    local common = obj({get_IsCrouch=true, get_IsIdle=true, get_IsRun=false, get_EquipWeaponID=obj({["asValue()"]=103})})
+    local state = obj({get_CurrentBattleState=2, get_IsBattleState=false})
+    local ctx = obj({get_Common=common, get_GameObject=obj({get_Name="cp_A000"}), get_HitPoint=hp,
+        get_IsDead=false, get_HitPointVital=1, get_CurrentViewMode=0,
+        get_Updater=obj({get_BattleStateBlackboardUnit=state})})
+    local facial = obj({_CurrentBaseID=420})
+    local pm = obj({get_IsBoot=true, _PlayerPhotoObjectController=obj({_FacialController=facial})})
+    local manager = obj({getPlayerContextRefFast=ctx})
+    local managers = {["app.CharacterManager"]=manager, ["app.PhotoModeManager"]=pm,
+        ["app.TimelineEventMediator"]=obj({get_IsPlayingCutScene=false}),
+        ["app.GuiManager"]=obj({get_FigureView=obj({get_Active=false})})}
+    sdk.get_managed_singleton = function(name) return managers[name] end
+    local C = require("ShapeKeySystem_Core.Conditions")
+    check(#A.conditions.defs == 31 and C.defs.photo_expression, "RE9 adapter installs the condition catalog")
+    C.clear()
+    C.sample(1)
+    local v = C.V
+    check(near(v.hp_pct,484/12) and v.hp_vital==1 and v.is_invincible==false, "native health and vital")
+    check(v.is_idle and v.is_crouch and v.is_run==false and v.weapon_id==103, "independent actions and weapon ID")
+    check(v.is_battle==false and v.battle_phase==2 and v.player_character==0 and v.view_mode==0, "battle and player state")
+    check(C.eval_condition({type="photo_expression",value=420}) and not C.eval_condition({type="is_shooting",value=false}),
+        "photo selection and unavailable actions")
+    hp.get_CurrentHitPoint=450
+    C.sample(2)
+    check(v.hp_decreased and not v.hp_increased, "damage is a one-sample event")
+    ctx.get_address=function() return "new" end
+    hp.get_CurrentHitPoint=600
+    C.sample(3)
+    check(not v.hp_increased, "changing player resets the health baseline")
+    C.sample(4,{is_idle=true})
+    check(v.is_idle and v.weapon_id==nil and v.hp_pct==nil, "only requested groups are sampled")
+    manager.getPlayerContextRefFast=nil
+    facial._CurrentBaseID=-1
+    C.sample(5)
+    check(v.photo_expression==-1 and v.is_photo_mode and v.is_idle==nil, "scene values survive an absent player")
+    pm.get_IsBoot=false
+    C.sample(6)
+    check(v.photo_expression==nil and v.is_photo_mode==false, "leaving photo mode clears the selection")
+    C.clear()
+    sdk.get_managed_singleton=original
+end
 print(string.format("RE9 %d assertions; FAILS: %d", assertions, failures))
 if failures > 0 then error("RE9 adapter tests failed") end
