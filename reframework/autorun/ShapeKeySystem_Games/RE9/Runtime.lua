@@ -169,7 +169,12 @@ local function collect(scene)
         local manager = singleton("CharacterManager")
         local player = call(call(manager, "getPlayerContextRefFast"), "get_GameObject")
         local actor = players[call(player, "get_Name")]
-        if photo then add(copy, actor); return roots end
+        if photo then
+            add(copy, actor)
+            -- 主控副本尚未建好时，同行里昂不能占用主控的配置。
+            if roots[1] then collect_partner(call(manager, "get_NPCContextList"), add) end
+            return roots
+        end
         local view = call(singleton("GuiManager"), "get_FigureView")
         if call(view, "get_Active") == true then
             local item = call(singleton("DetailSearchManager"), "get_CurrentItem")

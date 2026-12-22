@@ -579,6 +579,20 @@ do
     Actors.refresh(nil, true)
     check(A.primary_root() == other and A.additional_faces()[1] == FACE and Actors.player == "grace"
         and api.actor_of(FACE) == "leon", "Grace and partner Leon appear as different people")
+    local copy = object({get_address = function() return 310 end, get_Child = function() return face end})
+    local photo_go = make_go(copy, "PlayerPhotoObject", nil, nil, 311)
+    managers["app.PhotoModeManager"] = object({get_IsBoot = function() return true end,
+        getPlayerGameObjectPhotoMode = function() return photo_go end})
+    A.cache_begin()
+    check(A.primary_root() == copy and not R.find(other) and A.actor_of(face) == "grace"
+        and A.additional_faces()[1] == FACE and A.actor_of(FACE) == "leon",
+        "photo Grace replaces only the player while partner Leon stays on his own root")
+    A.cache_end()
+    root_go.get_Draw = function() return false end
+    check(#A.additional_faces() == 0, "hidden partner is excluded in photo mode")
+    root_go.get_Draw = function() return true end
+    managers["app.PhotoModeManager"] = nil
+    check(A.primary_root() == other and A.additional_faces()[1] == FACE, "leaving photo mode restores both actors")
     local revision, reads, slot, shown = 1, 0, 1, true
     list.get_address = function() return 101 end
     list.get_field = function(_, field) if field == "_version" then return revision end end
