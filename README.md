@@ -14,10 +14,11 @@ RE 引擎游戏的 REFramework 插件，用于操控游戏内的形态键（或�
 
 | 游戏 | 适配器 | 表情数据来源 |
 |---|---|---|
-| 怪物猎人：荒野 | `ShapeKeySystem_Games/Wilds/` | fcParam 关节 |
+| 怪物猎人：荒野 | `ShapeKeySystem_Games/Wilds/` | fcParam 关节、面部骨骼 |
 | 怪物猎人：崛起 / 曙光 | `ShapeKeySystem_Games/Rise/` | 本地猎人的面部骨骼 |
-| 鬼武者：剑之道 | `ShapeKeySystem_Games/Onimusha/` | `bsControl` 关节；通道名通过名字哈希反查 |
-| 生化危机4 重制版 | `ShapeKeySystem_Games/RE4R/` | 已适配里昂、艾达：面部骨骼姿态、眼球旋转与原生修正输入；缺失面骨时从 Motion 动画读取 |
+| 鬼武者：剑之道 | `ShapeKeySystem_Games/Onimusha/` | `bsControl` 关节、面部骨骼 |
+| 生化危机4 重制版 | `ShapeKeySystem_Games/RE4R/` | 主要角色均已适配：面部骨骼姿态、眼球旋转与原生修正输入；缺失面骨时从 Motion 动画读取 |
+| 生化危机9 镇魂曲 | `ShapeKeySystem_Games/RE9/` | 已适配里昂、格蕾丝：面部骨骼姿态、眼球旋转与原生修正输入；缺失面骨时从 Motion 动画读取 |
 
 后续要适配的游戏见 #17。
 
