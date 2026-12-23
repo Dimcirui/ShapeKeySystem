@@ -175,8 +175,64 @@ do
     check(n == 1 and math.abs((P[key] or -1) - 0.5) < 1e-6, "face_joint upper lid reads eyeClose.L in the head's frame")
     local sig = require("ShapeKeySystem_Core.Profile").signals.by_name["eyeClose.L"]
     check(sig and sig.key == key and not sig.no_signal, "the dictionary wires eyeClose.L to the face_joint bone")
+    do
+        local ex = SKS.state.expression
+        local function source(which, value)
+            return SKS.call("set_setting", {key = "expression_" .. which .. "_enabled", value = value})
+        end
+        check(ex.has_bones and ex.show_shape and ex.show_bone, "both mappings start enabled")
+        local profile = require("ShapeKeySystem_Core.Profile")
+        local blink = profile.signals.by_name["blink.L"]
+        local mixed = A.bind(ARMOR, {blink.key, key})
+        local values = {}
+        positions[3].z = 0.01
+        check(source("shape", false) and not ex.show_shape and ex.show_bone, "bone mapping alone")
+        A.read(mixed, values, 100)
+        values[blink.mix_key] = 0
+        check(values[blink.key] == 0 and math.abs(profile.signal_value(blink, values, {0, 1}) - 0.5) < 1e-6,
+            "bone-only blink bypasses a closed fallback gate")
+        source("bone", false)
+        A.read(mixed, values, 100)
+        check(not ex.show_shape and not ex.show_bone and values[key] == 0 and values[blink.key] == 0,
+            "both disabled clear the previous sample")
+        source("shape", true)
+        A.read(mixed, values, 100)
+        check(ex.show_shape and not ex.show_bone and values[blink.key] == 1 and values[key] == 0,
+            "shape mapping alone reads bsControl")
+        source("bone", true)
+        positions[3].z = 0
+        SKS.call("set_bone_gain", {region = "eye", value = 1.5})
+        SKS.call("set_region_gain", {region = "eye", value = 0.4})
+        for _, r in ipairs(ex.regions) do
+            if r.key == "eye" then check(r.gain == 0.4 and r.bone_gain == 1.5, "independent eye gains") end
+        end
+        SKS.call("set_bone_gain", {region = "eye", value = 1})
+        SKS.call("set_region_gain", {region = "eye", value = 1})
+    end
     ARMOR._joints.bsControl_000, ARMOR._joints.face_joint340 = keep, nil
     ARMOR._joints.Head, ARMOR._joints.face_joint343 = nil, nil
+end
+do
+    local native, calls = sks_native, 0
+    local joint = ARMOR._joints.bsControl_003
+    local addr = joint.get_address
+    joint.get_address = function() return 123 end
+    sks_native = { joint_positions = function(ids)
+        calls = calls + 1
+        assert(#ids == 1 and ids[1] == 123)
+        if calls == 1 then return { 0.002, 0, 0.008 } end
+        error("unavailable")
+    end }
+    local h, values = A.bind(ARMOR, {9, 11}), {}
+    A.read(h, values, 100)
+    check(calls == 1 and values[9] == 0.2 and values[11] == 0.8, "one native read per bsControl joint")
+    SKS.call("set_setting", {key = "expression_shape_enabled", value = false})
+    A.read(h, values, 100)
+    check(calls == 1 and values[11] == 0, "disabled shape mapping skips native reads")
+    SKS.call("set_setting", {key = "expression_shape_enabled", value = true})
+    A.read(h, values, 100)
+    check(calls == 2 and h.batch == nil and values[11] == 0, "Lua resumes after a native read fails")
+    joint.get_address, sks_native = addr, native
 end
 local names = NameHash.names_of(ARMOR._mesh, #CHANNELS, NameHash.table({ "eye_close", "mouth_a1", "Waist_thin" }))
 check(names and names[1] == "eye_close" and names[2] == "mouth_a1" and names[4] == NameHash.label(HASH("Mystery_key")),

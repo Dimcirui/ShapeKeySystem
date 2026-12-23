@@ -137,6 +137,15 @@ local function top_bars(ctx, x, y, w)
     cy = cy + 52
     if pv then return cy - y end
 
+    if ex.has_bones and st.runtime.game == "Onimusha: Way of the Sword" then
+        W.panel_box(x, cy, w, 42)
+        local shape, on = W.toggle("形态键映射", x + 10, cy + 7, ex.show_shape)
+        if shape then call("set_setting", { key = "expression_shape_enabled", value = on }) end
+        local bone, enabled = W.toggle("骨骼表情映射", x + (w + 10) / 2, cy + 7, ex.show_bone)
+        if bone then call("set_setting", { key = "expression_bone_enabled", value = enabled }) end
+        cy = cy + 50
+    end
+
     -- region strengths: one per source whose mapping is on (a game without bones has one plain
     -- strength), laid out two per row; with both sources a region fills a row
     local regions = ex.regions or {}

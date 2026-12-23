@@ -132,45 +132,63 @@ end
 -- gameplay parts by slot name; the cutscene copy's parts are named after their mesh (ch001_00_10_event)
 function A.is_part(name) return PARTS[name] == true or name:find("^ch001_%d+_%d+") ~= nil end
 
--- the mesh behind a part: a rebuild keeps the name but not the mesh
-function A.child_tag(tr, name)
-    if not A.is_part(name) then return nil end
-    local ok, addr = pcall(function()
-        return tr:call("get_GameObject"):call("getComponent(System.Type)", T_MESH):get_address()
-    end)
+local function transform_getter(name)
+    local m = sdk.find_type_definition("via.Transform"):get_method(name .. "()")
+    if m then return function(tr) return m:call(tr) end end
+    return function(tr) return tr:call(name) end
+end
+
+local child, sibling, game_object
+local function identify(tr)
+    local go = game_object(tr)
+    return go:call("get_Name"), go
+end
+
+local function mesh_address(go)
+    local mesh = go:call("getComponent(System.Type)", T_MESH)
+    return mesh and mesh:get_address()
+end
+
+local function part_tag(go, name)
+    local ok, addr = pcall(mesh_address, go)
     local tag = ok and addr and ("@" .. tostring(addr)) or "@-"
-    if HEADS[name] and not drawn(tr) then tag = tag .. "~hidden" end
+    if HEADS[name] then
+        local known, visible = pcall(go.call, go, "get_DrawSelf")
+        if known and visible == false then tag = tag .. "~hidden" end
+    end
     return tag
 end
 
--- Only parts count: in combat the game hangs effect_Player_00 objects on the player and removes
--- them again, and a signature that changed with them dropped the rigs and rescanned every few
--- frames (a full collect and every channel name read again each time).
--- Parts are the root's part children plus the parts one level below them (Hair under Head,
--- OniHair under OniHead).
-local function part_list(root)
-    local list, names = {}, {}
-    local function add_children(tr, nested)
-        local ok, c = pcall(tr.call, tr, "get_Child")
-        if not ok then return end
-        while c do
-            local name = go_name(c)
-            if name and A.is_part(name) then
-                list[#list + 1], names[#names + 1] = c, name
-                if not nested then add_children(c, true) end
-            end
-            c = c:call("get_Next")
-        end
-    end
-    if root then add_children(root, false) end
-    return list, names
+function A.child_tag(tr, name)
+    if not A.is_part(name) then return nil end
+    local ok, go = pcall(game_object, tr)
+    return ok and part_tag(go, name) or "@-"
 end
 
-function A.parts(parent) return (part_list(parent)) end
+-- Combat effects come and go under the player. Only equipment and its immediate
+-- children (Hair under Head, OniHair under OniHead) can invalidate the rigs.
+local function append_parts(root, out, nested, signature)
+    local ok, c = pcall(child, root)
+    if not ok then return end
+    while c do
+        local found, name, go = pcall(identify, c)
+        if found and name and A.is_part(name) then
+            out[#out + 1] = signature and (name .. part_tag(go, name)) or c
+            if not nested then append_parts(c, out, true, signature) end
+        end
+        c = sibling(c)
+    end
+end
+
+function A.parts(parent)
+    local parts = {}
+    if parent then append_parts(parent, parts, false, false) end
+    return parts
+end
 
 function A.signature(root)
-    local list, names = part_list(root)
-    for i, c in ipairs(list) do names[i] = names[i] .. (A.child_tag(c, names[i]) or "") end
+    local names = {}
+    if root then append_parts(root, names, false, true) end
     return table.concat(names, "|")
 end
 
@@ -217,6 +235,7 @@ local AXES = { x = 0, y = 1, z = 2 }
 local AXIS_NAMES = { [0] = "x", "y", "z" }
 A.raw = {
     term = "bsControl",
+    is_bone = function(key) return key > BoneReads.BASE end,
     parse = function(value)
         local key, why = BoneReads.parse(sigs(), value)
         if key or why then return key, why end
@@ -247,6 +266,26 @@ function A.bind(face, keys)
             out[#out + 1] = AXIS_NAMES[key % 3]
         end
     end
+    -- Keep the Lua triples for older plugins and failed native reads.
+    local native = rawget(_G, "sks_native")
+    if #out > 0 and type(native) == "table" and type(native.joint_positions) == "function" then
+        local ok, batch = pcall(function()
+            local addrs, offsets, slots = {}, {}, {}
+            for i = 1, #out, 3 do
+                local id = out[i] // 3
+                local base = slots[id]
+                if not base then
+                    local addr = out[i + 1]:get_address()
+                    if not addr or addr == 0 then return end
+                    base = #addrs * 3 + 1
+                    slots[id], addrs[#addrs + 1] = base, addr
+                end
+                offsets[i] = base + out[i] % 3
+            end
+            return { read = native.joint_positions, addrs = addrs, offsets = offsets }
+        end)
+        if ok then out.batch = batch end
+    end
     out.signals = BoneReads.bind(face, keys, sigs(), function(tr, name) return M_JBN:call(tr, name) end)
     return out, #out // 3 + (out.signals and #out.signals.list or 0)
 end
@@ -257,14 +296,28 @@ end
 A.fallback_mix = BoneReads.fallback_mix
 
 function A.read(handle, P, inv_full)
-    for i = 1, #handle, 3 do
-        local position = M_LPOS:call(handle[i + 1])
-        P[handle[i]] = position and position[handle[i + 2]] * inv_full or 0
+    if Profile.game_raws_off then
+        for i = 1, #handle, 3 do P[handle[i]] = 0 end
+    else
+        local batch, positions = handle.batch
+        if batch then
+            local ok, values = pcall(batch.read, batch.addrs)
+            if ok and type(values) == "table" then positions = values
+            else handle.batch = nil end
+        end
+        for i = 1, #handle, 3 do
+            local v = positions and positions[batch.offsets[i]]
+            if type(v) ~= "number" then
+                local position = M_LPOS:call(handle[i + 1])
+                v = position and position[handle[i + 2]] or 0
+            end
+            P[handle[i]] = v * inv_full
+        end
     end
     if not handle.signals then return end
     BoneReads.read(handle.signals, P)
     -- a face without bsControl reads its bone signals as they are
-    if #handle == 0 then return end
+    if #handle == 0 or BoneReads.off or Profile.game_raws_off then return end
     BoneReads.gate(handle, P, Profile.signals.groups, Profile.FALLBACK_MIX)
 end
 
@@ -347,6 +400,9 @@ function A.init(events)
     M_LPOS = methods["get_LocalPosition()"]
     M_BUSY, M_LOAD = methods["get_IsBusy()"], methods["get_IsBusyLoad()"]
     T_MESH = sdk.typeof("via.render.Mesh")
+    child = transform_getter("get_Child")
+    sibling = transform_getter("get_Next")
+    game_object = transform_getter("get_GameObject")
     if events then
         hook_cutscene(sdk.find_type_definition("app.DemoMediator"), events)
         hook_ui_character(events)
