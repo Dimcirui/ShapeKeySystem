@@ -7,10 +7,11 @@
 local V = {}
 
 V.name = "ShapeKeySystem"
-V.number = "1.30.0"
+V.number = "1.31.0"
 V.author = "Dimcirui, MK, funnyguyz, Kevin, Motoka, Moon"
 
 V.history = {
+    { version = "1.31.0", notes = "鬼武者可分别调节形态键与骨骼表情；支持从散装网格读取形态键原名" },
     { version = "1.30.0", notes = "RE9 支持形态键与骨骼双驱动、拍照表情和战斗条件" },
     { version = "1.29.0", notes = "RE9 支持识别模型鉴赏、过场和同行角色，降低每帧开销" },
     { version = "1.28.1", notes = "安装的文件较多时，游戏启动和重载脚本更快" },
