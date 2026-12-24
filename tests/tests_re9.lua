@@ -77,9 +77,11 @@ local data_obj = {call = call, clear = function(self) self.value, self.pose = ni
     get_Rotation = function(self) return self.pose.q end,
     get_ValidPosition = function(self) return self.value ~= nil or self.pose and self.pose.p ~= nil end,
     get_Position = function(self) return self.pose and self.pose.p or {x = self.value, y = 0, z = 0} end}
+local query_refs = {created = 0, permanent = 0}
 sdk.create_instance = function(name)
     local o = name == "via.motion.MotionInfo" and info or data_obj
-    o.add_ref = function(self) return self end
+    query_refs.created = query_refs.created + 1
+    o.add_ref_permanent = function(self) query_refs.permanent = query_refs.permanent + 1; return self end
     return o
 end
 local node = {call = call, get_Weight = function() return 1.0 end, get_Frame = function() return 3.0 end,
@@ -631,6 +633,7 @@ check(N.state.recording and N.state.samples==1,'recording starts with a valid RE
 generation = 3
 N.command(A,{action='snapshot'});N.tick(A,true,{})
 check(not N.state.recording,'an identity change ends recording instead of joining two rigs')
+check(query_refs.created == 2 and query_refs.permanent == 2, 'motion query objects are created once and held by the engine')
 generation = 1
 
 dofile('tests_re9_bulk.lua')({check=check,Signals=Signals,R=R,Hash=Hash,poses=poses,FACE=FACE,

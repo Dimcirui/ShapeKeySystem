@@ -86,14 +86,24 @@ function P.bind(motion, bones)
     return {motion = motion, specs = sorted, masks = {}, errors = {}, error_seen = {},
         native_id = native_bind(sorted)}
 end
+-- One pair of query objects for the whole script; every read fills and consumes them in place.
+-- add_ref() ties the reference to the Lua wrapper: REFramework releases it when the wrapper is
+-- finalized, which can happen while Lua still uses it. The next query then writes into freed
+-- memory and the game hangs. add_ref_permanent leaves the reference with the engine.
+local query_info, query_data
+function P.query()
+    if not (query_info and query_data) then
+        local info = sdk.create_instance("via.motion.MotionInfo")
+        local data = sdk.create_instance("via.motion.AnimationTransformData")
+        info:add_ref_permanent()
+        data:add_ref_permanent()
+        query_info, query_data = info, data
+    end
+    return query_info, query_data
+end
 local function buffers(h)
-    if h.info and h.data then return true end
-    local ok, why = pcall(function()
-        h.info = sdk.create_instance("via.motion.MotionInfo"):add_ref()
-        h.data = sdk.create_instance("via.motion.AnimationTransformData"):add_ref()
-    end)
-    if not ok then error(why) end
-    return ok
+    if not (h.info and h.data) then h.info, h.data = P.query() end
+    return true
 end
 local function masks(h, layer, li, generation, now)
     local id = call(layer, "get_ActiveJointMaskID")
