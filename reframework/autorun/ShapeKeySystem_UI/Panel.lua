@@ -248,8 +248,7 @@ local function draw_notices(st, x, y, w)
 end
 
 local function draw_cursor()
-    -- while AVM also blocks input its own UI DLL draws the cursor: do not draw a second one
-    if not Blocker.enabled or Blocker.others_active() then return end
+    if not Blocker.enabled or Blocker.avm_draws_cursor() then return end
     local x, y = I.mx, I.my
     if x < 0 then return end
     D.quad(x, y, x, y + 17, x + 4.5, y + 13, x + 11, y + 12, C.ink)
@@ -273,7 +272,7 @@ function Panel.set_open(on)
 end
 
 -- re.on_frame
-local others_were = false
+local avm_was_active = false
 function Panel.frame()
     local st = SKS.state
     pcall(Blocker.frame)
@@ -281,12 +280,12 @@ function Panel.frame()
     local block = Panel.open and st.settings.block_input ~= false
     if block ~= Blocker.enabled then pcall(Blocker.set_enabled, block) end
     -- ArmorVariantManager opened its panel while ours is open: the newer one wins
-    local others, who = Blocker.others_active()
-    if Panel.open and others and not others_were then
+    local avm_active = Blocker.avm_active()
+    if Panel.open and avm_active and not avm_was_active then
         Panel.set_open(false)
-        SKS.log("panel closed: %s opened its panel", tostring(who))
+        SKS.log("panel closed: ArmorVariantManager opened its panel")
     end
-    others_were = others
+    avm_was_active = avm_active
     -- nothing to draw with (no d2d, REFramework too old for the ImGui backend): stay closed
     if not D.available() then
         if Panel.open then Panel.set_open(false) end
@@ -296,7 +295,6 @@ function Panel.frame()
     local mod = se.hotkey_combo == true and (se.hotkey_mod or "Ctrl") or nil
     if I.key_pressed(se.hotkey or "Delete", mod) and not TextInput.active then
         Panel.set_open(not Panel.open)
-        if Panel.open and others then toast("warn", "ArmorVariantManager 的面板也开着：点击会同时传给两个面板") end
     end
     if Panel.open then
         I.capture()

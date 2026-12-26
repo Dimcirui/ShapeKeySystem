@@ -51,7 +51,21 @@ local function registry()
     return t
 end
 
--- another mod (AVM) blocks input right now
+-- ArmorVariantManager blocks input. True does not mean its panel is open: the RE4R version also
+-- registers while REFF is visible and until the mouse buttons are released.
+function B.avm_active()
+    return registry().ArmorVariantManager == true
+end
+
+-- AVM's UI DLL draws a cursor of its own while AVM blocks input; versions without the DLL do not
+function B.avm_draws_cursor()
+    if not B.avm_active() then return false end
+    local d = rawget(_G, "d2d")
+    return rawget(_G, "avm_bridge") ~= nil or (type(d) == "table" and d.bridge ~= nil)
+end
+
+-- another mod (AVM, REFF, SWF) blocks input right now
+
 function B.others_active()
     for id, on in pairs(registry()) do
         if id ~= ID and on == true then return true, id end

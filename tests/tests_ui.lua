@@ -387,6 +387,17 @@ local reg = __AVM_UI_INPUT_BLOCKER_STATES
 check(type(reg) == "table" and reg.ShapeKeySystem == false, "registered in AVM's blocker table (off while closed)")
 KEYS[0x24] = true; frame(); KEYS[0x24] = false; frame()
 check(not Panel.open, "Home (AVM's key) does not open our panel")
+local function quads() local n = 0; for _, c in ipairs(CMDS) do if c[1] == "quad" then n = n + 1 end end; return n end
+reg.REFF = true
+hotkey()
+check(Panel.open, "REFF input protection allows opening SKS")
+frame(); local q_reff = quads()
+reg.REFF = nil; frame()
+check(q_reff == quads(), "SKS still draws its cursor during REFF input protection")
+reg.SWF = true; frame()
+check(Panel.open, "SWF input protection does not close SKS")
+if Panel.open then hotkey() end
+check(not Panel.open and reg.SWF and __AVM_REFD2D_INPUT_BLOCKED, "closing SKS preserves SWF protection")
 hotkey()
 check(Panel.open and reg.ShapeKeySystem == true and __AVM_REFD2D_INPUT_BLOCKED == true, "open: published as blocking")
 reg.ArmorVariantManager = true; frame()
@@ -396,10 +407,12 @@ hotkey()
 check(Panel.open, "ours can open while AVM is open")
 local warned = false
 for _, t in ipairs(Panel.ui.toasts) do if t.text:find("ArmorVariantManager", 1, true) then warned = true end end
-check(warned, "warning that both panels are open")
-local function quads() local n = 0; for _, c in ipairs(CMDS) do if c[1] == "quad" then n = n + 1 end end; return n end
-frame(); local q_avm = quads()
+check(not warned, "no notice about AVM: its flag does not tell whether its panel is open")
+frame(); local q_flag = quads()
+avm_bridge = {}; frame(); local q_avm = quads(); avm_bridge = nil
 reg.ArmorVariantManager = false; frame(); local q_alone = quads()
+reg.SWF = nil
+check(q_flag == q_alone, "own cursor stays when AVM has no UI DLL to draw one")
 check(q_alone == q_avm + 2, "no second cursor while AVM draws its own (cursor = 2 quads)")
 hotkey()
 check(not Panel.open and not __AVM_REFD2D_INPUT_BLOCKED, "both closed: nobody blocking")

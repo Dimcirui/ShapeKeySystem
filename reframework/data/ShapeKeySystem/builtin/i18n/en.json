@@ -138,7 +138,6 @@
   "%s：%s ms。分类存在重叠，不相加；P95 每 60 次调用更新。": "%s: %s ms. Stages overlap and do not add up; P95 updates every 60 calls.",
   "A/B：显示 mod 默认值": "A/B: show mod defaults",
   "ARKit 52 个名字（Perfect Sync）按表情配置驱动；其他表情名直接写入同名形态键。": "The 52 ARKit names (Perfect Sync) go through the expression profile; other names write the shape key of the same name.",
-  "ArmorVariantManager 的面板也开着：点击会同时传给两个面板": "ArmorVariantManager's panel is open too: clicks reach both panels",
   "EyeLook*（眼睑跟随）": "EyeLook* (eyelids follow)",
   "ImGui（REFramework 自带）": "ImGui (REFramework built-in)",
   "JSON 解析失败": "JSON parse failed",
