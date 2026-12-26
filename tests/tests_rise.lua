@@ -282,13 +282,32 @@ check(Scene.children_signature(ROOT) ~= sig, "a part rebuilt under the same name
 ticks(10)
 check(st.scene.last_scan ~= scanned, "a changed part: the next scan runs in full")
 ARMOR._mesh.get_address = mesh_addr
--- action effects come and go under the hunter several times per second
-local armor_next = ARMOR.get_Next
-local effect = { call = function(self, m, ...) return self[m](self, ...) end, get_Next = armor_next }
-effect.get_GameObject = function() return { call = function() return "effect_HunterWireBase" end } end
-ARMOR.get_Next = function() return effect end
-check(Scene.children_signature(ROOT) == sig, "an action effect under the hunter keeps the signature")
-ARMOR.get_Next = armor_next
+do
+    local settle = require("ShapeKeySystem_Core.Guard").SETTLE_FRAMES + 5
+    ticks(settle)  -- finish the rescan for the restored mesh address
+    local first, scans = ROOT.get_Child, 0
+    local attachment = { call = ARMOR.call, get_GameObject = ARMOR.get_GameObject, get_Next = first,
+        getJointByName = function() return nil end }
+    local function attached() return attachment end
+    local id = ShapeKeySystemAPI.on("scan", function() scans = scans + 1 end)
+    for _, name in ipairs({ "effect_player00", "effect_HunterWireBase", "FallingObjectPlayerItemReturnCamp",
+                            "AccessoryBowArrow", "WwiseContainer_Poisition" }) do
+        attachment._name, ROOT.get_Child = name, attached
+        check(Scene.children_signature(ROOT) == sig, name .. " keeps the hunter signature")
+        ticks(10)
+        ROOT.get_Child = first
+        ticks(10)
+    end
+    check(scans == 0 and #st.scene.rigs == 1, "adding and removing combat attachments keeps the rig without rescanning")
+    face._name = "ModFace"
+    check(A.is_face(face) and Scene.children_signature(ROOT) ~= sig, "a face identified by joints stays in the signature")
+    face._name = "face_base"
+    scans, ROOT.get_Child, ARMOR._name = 0, attached, "f_body280"
+    ticks(settle)
+    check(scans == 1 and #st.scene.rigs == 1, "changing armor while a sound attaches still rescans once")
+    ShapeKeySystemAPI.off(id)
+    ROOT.get_Child, ARMOR._name = first, "f_body279"
+end
 SKS.call("set_setting", { key = "periodic_scan_sec", value = 5 }); ticks(10)
 
 -- Cutscenes play a copy of the hunter (snow.eventcut.EventPlayer) whose face is DummyFace.
