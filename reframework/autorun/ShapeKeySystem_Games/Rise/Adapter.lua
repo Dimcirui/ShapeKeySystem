@@ -203,14 +203,18 @@ function A.child_tag(tr, name)
     return ok and tag or "@-"
 end
 
--- Action effects attach to the hunter several times per second; a signature that changed with them
--- dropped and re-armed the rigs. Every other child keeps its order, name, count and child_tag.
-local EFFECT_CHILDREN = { effect_player00 = true, effect_HunterWireBase = true }
+-- Combat attachments come and go without rebuilding the rig. Keep other children in the
+-- signature because a face identified by its joints can have any name.
+local TRANSIENT_CHILDREN = {
+    effect_player00 = true, effect_HunterWireBase = true,
+    WwiseContainer_Poisition = true,  -- spelling used by the game
+    AccessoryBowArrow = true, FallingObjectPlayerItemReturnCamp = true,
+}
 function A.signature(root)
     local parts, c = {}, root:call("get_Child")
     while c do
         local name = go_name(c) or "?"
-        if not EFFECT_CHILDREN[name] then parts[#parts + 1] = name .. (A.child_tag(c, name) or "") end
+        if not TRANSIENT_CHILDREN[name] then parts[#parts + 1] = name .. (A.child_tag(c, name) or "") end
         c = c:call("get_Next")
     end
     return table.concat(parts, "|")
