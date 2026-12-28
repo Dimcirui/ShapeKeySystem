@@ -95,6 +95,7 @@ typedef struct {
     unsigned first,count,nruns,rows;
     uint64_t offset;
     const unsigned char *runs;
+    uint32_t implicit_run[4];
     LidPoint scale;
 } LidBlock;
 
@@ -128,17 +129,20 @@ static int lid_row(const LidBlock *b, unsigned v)
 static bool lid_decode(const MeshFormat *fmt, HANDLE f, uint64_t size, unsigned n, LidFit eyes[2], CtRequest *contact)
 {
     unsigned char h[176], mb[72], elements[16];
-    if (!fmt || fmt->blend<64 || !n || n>8192 || size>UINT32_MAX ||
+    if (!fmt || !n || n>8192 || size>UINT32_MAX ||
         !mesh_read(f,size,0,h,fmt->header_size) || memcmp(h,"MESH",4) ||
         mesh_u32(h+4)!=fmt->version || mesh_u32(h+8)!=size || mesh_u64(h+fmt->blend-8)) return false;
-    uint64_t blend=mesh_u64(h+fmt->blend), buffer=mesh_u64(h+fmt->blend+8);
+    bool rise=mesh_is_rise(fmt);
+    /* Rise places a bone bounding-box table between the shapes and buffer. */
+    uint64_t blend=mesh_u64(h+fmt->blend), buffer=mesh_u64(h+fmt->blend+(rise?16:8));
+    if (blend<fmt->header_size || buffer<fmt->header_size) return false;
     if (!mesh_read(f,size,buffer,mb,sizeof mb) ||
         !mesh_read(f,size,mesh_u64(mb),elements,sizeof elements) ||
         mesh_u16(elements)!=0 || mesh_u16(elements+2)!=12 || mesh_u32(elements+4)) return false;
     uint64_t v=mesh_u64(mb+8);
-    unsigned posbytes=mesh_u32(elements+12), nv=posbytes/12, bytes=mesh_u32(mb+28);
+    unsigned posbytes=mesh_u32(elements+12), nv=posbytes/12, bytes=mesh_u32(mb+(rise?32:28));
     /* Onimusha has two extra words before the packed vertex-data offset. */
-    unsigned start=mesh_u32(mb+(fmt->blend==64 ? 44 : fmt->version==240704828 ? 52 :
+    unsigned start=mesh_u32(mb+((rise || fmt->version==240704828) ? 52 : fmt->blend==64 ? 44 :
                                fmt->version==250203152 ? 68 : 60));
     if (v<fmt->header_size || v>8388608 || !nv || nv>300000 || posbytes%12 || start<posbytes || start>=bytes ||
         bytes-start>134217728 || !lid_span(v,bytes,size) || !lid_span(blend,40,v)) return false;
@@ -157,20 +161,38 @@ static bool lid_decode(const MeshFormat *fmt, HANDLE f, uint64_t size, unsigned 
     blocks=calloc(nb,sizeof *blocks);
     if (!blocks) goto done;
     uint64_t next=0;
+    unsigned channel=0;
     for (unsigned i=0;i<nb;i++) {
         const unsigned char *t=meta+table+i*16;
         LidBlock *b=blocks+i;
-        b->first=mesh_u16(t); b->count=mesh_u16(t+2); b->nruns=t[6];
-        unsigned box=mesh_u16(t+4);
-        uint64_t runs=mesh_u64(t+8);
-        if (!b->count || b->first+b->count>n || box>=nb || !b->nruns ||
-            !lid_span(runs,b->nruns*16,v)) goto done;
+        unsigned box;
+        if (rise) {
+            /* One contiguous LOD0 span per target, with channels and deltas
+             * stored in target order. The word at +12 is exporter residue. */
+            b->first=channel;
+            b->count=mesh_u16(t+10);
+            channel+=b->count;
+            if (mesh_u16(t+14) || channel>n) goto done;
+            if (!b->count) continue;
+            box=i;
+            b->implicit_run[0]=mesh_u32(t);
+            b->implicit_run[1]=(uint32_t)next;
+            b->implicit_run[2]=mesh_u32(t+4);
+            b->runs=(const unsigned char *)b->implicit_run;
+            b->nruns=1;
+        } else {
+            b->first=mesh_u16(t); b->count=mesh_u16(t+2); b->nruns=t[6];
+            box=mesh_u16(t+4);
+            uint64_t runs=mesh_u64(t+8);
+            if (!b->count || b->first+b->count>n || box>=nb || !b->nruns ||
+                !lid_span(runs,b->nruns*16,v)) goto done;
+            b->runs=meta+runs;
+        }
         float a[8];
         memcpy(a,meta+boxes+box*32,32);
         for (int j=0;j<3;j++)
             if (!isfinite(a[j+4]) || a[j+4]<0 || a[j+4]>10 || a[j]!=-a[j+4]) goto done;
         b->scale=(LidPoint){a[4]/1023,a[5]/511,a[6]/1023};
-        b->runs=meta+runs;
         b->offset=v+start+next*8;
         for (unsigned j=0;j<b->nruns;j++) {
             const unsigned char *r=b->runs+j*16;
@@ -182,9 +204,15 @@ static bool lid_decode(const MeshFormat *fmt, HANDLE f, uint64_t size, unsigned 
         next+=(uint64_t)b->rows*b->count;
         if (next*8>bytes-start) goto done;
     }
-    if (contact && contact->seed[CT_JAW]>=0 && mesh_u32(mb+24)>bytes)
-        contact->fit=ct_build(contact,fmt,f,size,meta,v,v+bytes,mesh_u32(mb+24)-bytes,
-                              pos,delta,nv,blocks,nb,scratch);
+    if (rise && channel!=n) goto done;
+    if (contact && contact->seed[CT_JAW]>=0) {
+        uint64_t indices=rise ? mesh_u64(mb+16) : v+bytes;
+        unsigned total=mesh_u32(mb+24);
+        unsigned length=rise ? mesh_u32(mb+36) : (total>bytes ? total-bytes : 0);
+        if (indices>=v+bytes && length>=6 && lid_span(indices,length,size))
+            contact->fit=ct_build(contact,fmt,f,size,meta,v,indices,length,
+                                  pos,delta,nv,blocks,nb,scratch);
+    }
     for (int e=0;e<2;e++) {
         LidFit *fit=eyes+e;
         if (fit->channel<0) continue;
@@ -355,7 +383,7 @@ static int l_blink_fit(lua_State *L)
     lua_Integer n=luaL_checkinteger(L,2);
     const char *keys[2]={luaL_checkstring(L,3),luaL_checkstring(L,4)}, *old=lua_tostring(L,5);
     wchar_t path[1024];
-    if (!fmt || fmt->blend<64 || n<1 || n>8192 || !mesh_path(fmt,s,len,path,1024) ||
+    if (!fmt || n<1 || n>8192 || !mesh_path(fmt,s,len,path,1024) ||
         strlen(keys[0])>1023 || strlen(keys[1])>1023) return 0;
     char contact[3][1024]={{0}};
     if (lua_istable(L,6)) for (int k=0;k<3;k++) {

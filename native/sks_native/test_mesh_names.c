@@ -63,6 +63,71 @@ static void test_blink(HANDLE f)
     puts("PASS blink fit, split shapes, unsupported formats, sparse lids and malformed ranges");
 }
 
+/* The two Rise targets occupy different vertex spans. Their channel and
+ * payload offsets are cumulative. The index buffer has its own address. */
+static bool fit_rise(HANDLE f,char *m,DWORD size,bool *contact)
+{
+    DWORD written;
+    assert(SetFilePointer(f,0,NULL,FILE_BEGIN)==0 && WriteFile(f,m,size,&written,NULL) && written==size);
+    float weights[6]={0};
+    LidFit eyes[2]={{.channel=0,.coeff=weights},{.channel=-1,.coeff=weights+3}};
+    CtRequest req={.seed={2,-1,-1,-1,-1,-1}};
+    bool ok=lid_decode(mesh_format("MHRISE"),f,size,3,eyes,&req);
+    *contact=req.fit && req.fit->np>=5;
+    ct_free(req.fit);
+    if (!ok) return false;
+    assert(eyes[0].count>=5 && fabsf(eyes[0].gap-1)<0.0001f);
+    assert(fabsf(weights[1]+0.25f)<0.0001f && weights[2]==0);
+    return true;
+}
+
+static void test_rise_fit(HANDLE f)
+{
+    char m[2624]={0};
+    memcpy(m,"MESH",4); put32(m+4,21091000); put32(m+8,sizeof m);
+    put64(m+24,128); put64(m+64,320); put64(m+72,560); put64(m+80,576);
+    m[128]=1; put64(m+184,192); put64(m+192,208);
+    put16(m+208,1); put64(m+216,224); put64(m+224,240); m[241]=1;
+    put32(m+260,90); put32(m+268,32);
+    put64(m+320,1); put64(m+352,368);
+    put16(m+368,2); put64(m+384,432); put64(m+392,480);
+    put32(m+436,32); put16(m+442,2); put16(m+444,255);
+    put32(m+448,32); put32(m+452,32); put16(m+458,1);
+    float box[8]={-0.01f,-0.0511f,-0.01f,0,0.01f,0.0511f,0.01f,0};
+    memcpy(m+480,box,32); memcpy(m+512,box,32);
+    put64(m+576,656); put64(m+584,768); put64(m+592,2368);
+    put32(m+608,1536); put32(m+612,180); put32(m+628,768);
+    put16(m+658,12); put32(m+668,768);
+    for (int i=0;i<32;i++) {
+        bool lower=i>=16;
+        LidPoint v={0.0025f*(i%16),lower?0:0.02f,0};
+        memcpy(m+768+12*i,&v,12);
+        v.y=lower?0:0.0002f;
+        memcpy(m+1152+12*i,&v,12);
+        int step=lower?40:-160;
+        int dy[3]={step,step/4,lower?-90:60};
+        for (int c=0;c<3;c++)
+            put32(m+1536+8*(c*32+i),1023u | ((511u+dy[c])<<11) | (1023u<<21));
+    }
+    for (int i=0;i<15;i++) {
+        uint16_t tri[6]={i,i+16,i+1,i+1,i+16,i+17};
+        memcpy(m+2368+12*i,tri,sizeof tri);
+    }
+    bool contact=false;
+    assert(fit_rise(f,m,sizeof m,&contact) && contact);
+    put64(m+592,UINT64_MAX);
+    assert(fit_rise(f,m,sizeof m,&contact) && !contact);
+    put64(m+592,2368); put16(m+2368,32);
+    assert(fit_rise(f,m,sizeof m,&contact) && !contact);
+    put16(m+2368,0); put32(m+448,33);
+    assert(!fit_rise(f,m,sizeof m,&contact)); put32(m+448,32);
+    put16(m+458,0); assert(!fit_rise(f,m,sizeof m,&contact)); put16(m+458,1);
+    put16(m+442,3); assert(!fit_rise(f,m,sizeof m,&contact)); put16(m+442,2);
+    put32(m+608,1535); assert(!fit_rise(f,m,sizeof m,&contact)); put32(m+608,1536);
+    put64(m+80,UINT64_MAX); assert(!fit_rise(f,m,sizeof m,&contact));
+    puts("PASS Rise blink, implicit ranges, separate face indices and invalid buffers");
+}
+
 static void test_contact(void)
 {
     CtFit *f=calloc(1,sizeof *f);
@@ -165,6 +230,7 @@ int main(void)
     assert(mesh_path(mesh_format("MHWILDS"),wilds,strlen(wilds),path,1024));
     assert(wcsstr(path,L"ch03_0002.mesh.241111606"));
     test_blink(f);
+    test_rise_fit(f);
     test_contact();
     CloseHandle(f);
     puts("PASS Rise, RE4, RE9 and Onimusha name remap, allowed paths, bad indices, truncation, invalid UTF-8 and malformed offsets");
