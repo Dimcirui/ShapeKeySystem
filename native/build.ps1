@@ -1,7 +1,7 @@
 <#
 Build the native REFramework plugins into reframework\plugins\, where deploy.ps1 and package.ps1
 pick them up: ShapeKeySystem_Mocap.dll (in-game UDP receiver for 面捕) and ShapeKeySystem_Native.dll
-(engine reads for RE4R, Wilds and RE9, plus loose armor mesh names for Rise).
+(engine reads for RE4R, Wilds and RE9, plus loose character mesh fitting including Rise and Onimusha).
 
   build.ps1          build the DLL
   build.ps1 -Test    also run the offline mocap and Rise mesh tests

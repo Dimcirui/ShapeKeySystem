@@ -37,7 +37,7 @@
 static const REFrameworkPluginFunctions *ref_fn;
 static const REFrameworkSDKData *sdk;
 static int lua_ok = -1;
-static bool names_only;
+static bool mesh_only;
 
 /* ---------------------------------------------------------------- engine calls */
 #pragma pack(push, 1)
@@ -1133,14 +1133,12 @@ static int l_now(lua_State *L)
 
 static void sks_register(lua_State *L)
 {
-    if (names_only) {
+    if (mesh_only) {
         lua_newtable(L);
         lua_pushcfunction(L, l_mesh_names);
-        lua_setfield(L, -2, !strcmp(active_mesh_format->game, "MHRISE") ? "rise_names" : "mesh_names");
-        if (active_mesh_format->blend>=64) {
-            lua_pushcfunction(L, l_blink_fit);
-            lua_setfield(L, -2, "blink_fit");
-        }
+        lua_setfield(L, -2, mesh_is_rise(active_mesh_format) ? "rise_names" : "mesh_names");
+        lua_pushcfunction(L, l_blink_fit);
+        lua_setfield(L, -2, "blink_fit");
         lua_setglobal(L, "sks_native");
         return;
     }
@@ -1224,7 +1222,7 @@ EXPORT bool reframework_plugin_initialize(const REFrameworkPluginInitializeParam
     if (!sdk || !game) return true;
     active_mesh_format = mesh_format(game);
     if (!active_mesh_format && strcmp(game, "MHWILDS") != 0) return true;
-    names_only = !_stricmp(game, "MHRISE") || !_stricmp(game, "ONIMUSHA_WOTS");
+    mesh_only = !_stricmp(game, "MHRISE") || !_stricmp(game, "ONIMUSHA_WOTS");
     lua_ok = host_lua_matches(param->reframework_module);
     if (!lua_ok) {
         ref_fn->log_error("[ShapeKeySystem_Native] REFramework does not use Lua 5.4.3: not registering sks_native");

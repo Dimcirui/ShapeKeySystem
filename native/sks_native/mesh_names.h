@@ -33,6 +33,11 @@ static const MeshFormat *mesh_format(const char *game)
 
 static const MeshFormat *active_mesh_format;
 
+static bool mesh_is_rise(const MeshFormat *fmt)
+{
+    return fmt->suffix==2109148288;
+}
+
 static uint16_t mesh_u16(const void *p) { uint16_t v; memcpy(&v,p,2); return v; }
 static uint32_t mesh_u32(const void *p) { uint32_t v; memcpy(&v,p,4); return v; }
 static uint64_t mesh_u64(const void *p) { uint64_t v; memcpy(&v,p,8); return v; }
