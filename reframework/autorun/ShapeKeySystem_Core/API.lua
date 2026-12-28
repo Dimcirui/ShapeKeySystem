@@ -15,6 +15,7 @@ local Guard   = require("ShapeKeySystem_Core.Guard")
 local Trail   = require("ShapeKeySystem_Core.Trail")
 local Presets = require("ShapeKeySystem_Core.Presets")
 local Sculpt  = require("ShapeKeySystem_Core.Sculpt")
+local Blink   = require("ShapeKeySystem_Core.Blink")
 local Ext     = require("ShapeKeySystem_Core.External")
 local Cnd     = require("ShapeKeySystem_Core.Conditions")
 local CondExpr = require("ShapeKeySystem_Core.CondExpr")
@@ -57,6 +58,8 @@ local DEFAULTS = {
     -- show shape key labels (builtin/labels.json) instead of mesh names; Chinese only for now
     translate_keys = false,
     scene_search_always = true, periodic_scan_sec = 5, write_epsilon = 0.001, clamp = true,
+    blink_correction = true,
+    contact_correction = true,
     -- drive the hunter while a cutscene plays (released on skip / stop, re-armed per segment)
     cutscene_drive = true,
     -- off: the game's expression no longer reaches the shape keys (sculpt, conditions, touch and
@@ -461,7 +464,7 @@ end
 local function build_settings_state()
     local st = state.settings
     for _, k in ipairs({ "hotkey", "hotkey_combo", "hotkey_mod", "ui_scale", "language", "scene_search_always", "periodic_scan_sec",
-                         "write_epsilon", "clamp", "cutscene_drive", "sculpt_max", "face_style", "ui_backend",
+                         "write_epsilon", "clamp", "blink_correction", "contact_correction", "cutscene_drive", "sculpt_max", "face_style", "ui_backend",
                          "translate_keys", "expression_enabled", "expression_shape_enabled", "expression_bone_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input",
                          "npc_distance", "npc_offscreen_pause", "npc_auto_expression", "performance_mode" }) do st[k] = cfg[k] end
     -- 性能模式下实际生效的值（与用户设置不同的项）
@@ -1261,6 +1264,7 @@ local function recompile(edits)
     -- 节点由自动信号改为手动时，旧 V 值不能继续驱动网格；变更只在下一次 tick 写入。
     for _, rig in ipairs(C.rigs) do rig.V, rig.W = {}, {} end
     refresh_rig_params()   -- an edited node may read other raw channels
+    link_base_keys()
     recompute_gains()
     build_expression_state(); build_mapping_state()
     return true
@@ -1610,6 +1614,8 @@ function link_base_keys()
                 end
             end
             t.base_keys, t.base_ver = keys, nil
+            t.blink = (cfg.blink_correction or cfg.contact_correction) and
+                Blink.bind(t, C.prog, nil, nil, cfg.contact_correction, cfg.blink_correction) or nil
         end
     end
 end
@@ -1745,7 +1751,8 @@ local function drive(rig, primary, index)
         if t.stable >= Guard.STABLE_FRAMES then
             if Guard.mesh_still_ready(t.mesh) then
                 if t.base_keys and t.base_ver ~= Sculpt.version then refresh_base(t) end
-                local w, sk = Writer.write_target(t, out, false, eps, t.base, Sculpt.mix, ext_skip)
+                local vals = t.blink and Blink.adjust(t, out, ext_skip, C.gains, C.preview) or out
+                local w, sk = Writer.write_target(t, vals, false, eps, t.base, Sculpt.mix, ext_skip)
                 prof.writes, prof.skipped = prof.writes + w, prof.skipped + sk
             else
                 bad = "mesh no longer ready: " .. t.name
@@ -2052,6 +2059,8 @@ local function tick()
     o.expression_enabled, o.expression_interval = cfg.expression_enabled, eff("actor_expression_interval")
     o.sources = source_switches()
     o.inv_full, o.clamp, o.epsilon = C.inv_full, cfg.clamp, eff("write_epsilon")
+    o.blink_correction = cfg.blink_correction
+    o.contact_correction = cfg.contact_correction
     ActorView.distance, ActorView.offscreen = cfg.npc_distance, cfg.npc_offscreen_pause
     actor_now = clock()
     o.paused = (C.last_gate == "stable" and not C.menu and not C.preview_open) and actor_paused or nil
@@ -2306,7 +2315,7 @@ end
 local SETTING_TYPES = {
     hotkey = "string", language = "string", ui_scale = { 0.5, 3 },
     scene_search_always = "boolean", periodic_scan_sec = { 0, 120 }, write_epsilon = { 0, 0.05 },
-    clamp = "boolean", window = "table", advanced = "boolean",
+    clamp = "boolean", blink_correction = "boolean", contact_correction = "boolean", window = "table", advanced = "boolean",
     cutscene_drive = "boolean", sculpt_max = { 1, Sculpt.MAX_LIMIT }, face_style = "string",
     ui_backend = "string", translate_keys = "boolean",
     expression_enabled = "boolean", hold_face_bones = "boolean",
@@ -2333,6 +2342,7 @@ function cmds.set_setting(a)
     if a.key == "expression_interval" or a.key == "actor_expression_interval" then v = math.floor(v + 0.5) end
     if a.key == "window" then v = { x = tonumber(v.x) or 0, y = tonumber(v.y) or 0, w = tonumber(v.w) or 900, h = tonumber(v.h) or 640 } end
     cfg[a.key] = v
+    if a.key == "blink_correction" or a.key == "contact_correction" then link_base_keys(); ActorInstances.refresh_soon() end
     if a.key == "scene_search_always" or a.key == "periodic_scan_sec" or a.key == "performance_mode" then request_rescan(1) end
     if a.key == "sculpt_max" then cfg.sculpt_max = Sculpt.set_max(v); build_sculpt_state() end
     if a.key == "hold_face_bones" and not v then FaceHold.release(); FaceHold.status = "" end

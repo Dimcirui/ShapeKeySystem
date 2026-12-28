@@ -110,6 +110,13 @@ if "--re4r-only" in sys.argv:
     L.execute(open(os.path.join(HERE, "tests_re4r.lua"), encoding="utf-8").read())
     sys.exit(0)
 
+blink, _, _ = boot(data)
+blink.execute(open(os.path.join(HERE, "mock_sks.lua"), encoding="utf-8").read())
+blink.execute(open(os.path.join(HERE, "tests_blink.lua"), encoding="utf-8").read())
+if "--blink-only" in sys.argv:
+    sys.exit(0)
+del blink
+
 L, G, to_lua = boot(data)
 L.execute(open(os.path.join(HERE, "mock_sks.lua"), encoding="utf-8").read())
 from render_ui import font as _pil_font

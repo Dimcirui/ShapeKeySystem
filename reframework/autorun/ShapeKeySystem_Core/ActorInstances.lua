@@ -14,6 +14,7 @@ local X = require("ShapeKeySystem_Core.Expression")
 local Guard = require("ShapeKeySystem_Core.Guard")
 local Writer = require("ShapeKeySystem_Core.Writer")
 local Sculpt = require("ShapeKeySystem_Core.Sculpt")
+local Blink = require("ShapeKeySystem_Core.Blink")
 local Drivers = require("ShapeKeySystem_Core.Drivers")
 local Ext = require("ShapeKeySystem_Core.External")
 local Perf = require("ShapeKeySystem_Core.Perf")
@@ -250,7 +251,8 @@ local function build(raw, options, old)
     Perf.record("actor_binding", t1 - t0)
     local e, eyes, gains, scales = tuning(program, binding, options)
     local token = raw.psig .. U.signature({profile = id, binding = binding and binding.data,
-        bindings = bindings, expression = e, eyes = eyes, sel = sel, sources = options.sources}) .. tostring(Profile.registry) .. tostring(Presets.sculpt_list)
+        bindings = bindings, expression = e, eyes = eyes, sel = sel, sources = options.sources,
+        blink = options.blink_correction, contact = options.contact_correction}) .. tostring(Profile.registry) .. tostring(Presets.sculpt_list)
     local t2 = Perf.clock()
     Perf.record("actor_token", t2 - t1)
     if old and old.token == token then return old end
@@ -279,6 +281,9 @@ local function build(raw, options, old)
                 local idx = target.idxs[k]
                 owned[idx], slots[slot] = true, true
                 target.base[k] = base[Sculpt.key_of(part.names[idx + 1])] or 0
+            end
+            if options.blink_correction or options.contact_correction then
+                target.blink = Blink.bind(target, program, base, raw.driven, options.contact_correction, options.blink_correction)
             end
             resume_target(raw, target)
             raw.targets[#raw.targets + 1] = target
@@ -365,7 +370,7 @@ local function scan_key(o, faces)
     end
     table.sort(addrs)
     return table.concat({ tostring(o.profile), tostring(o.known), tostring(Profile.registry),
-        tostring(Presets.sculpt_list), U.signature(o.expression), U.signature(o.eyes),
+        tostring(Presets.sculpt_list), U.signature(o.expression), U.signature(o.eyes), tostring(o.blink_correction), tostring(o.contact_correction),
         table.concat(addrs, ",") }, "|")
 end
 
@@ -536,7 +541,8 @@ local function drive(rig, options, index, in_cutscene)
         if not target_ready(target) then target.stable = 0
         elseif target.stable < Guard.STABLE_FRAMES then target.stable = target.stable + 1
         else
-            local writes = Writer.write_target(target, out, false, options.epsilon, target.base, Sculpt.mix, skip)
+            local vals = target.blink and Blink.adjust(target, out, skip, rig.gains, false, raws) or out
+            local writes = Writer.write_target(target, vals, false, options.epsilon, target.base, Sculpt.mix, skip)
             if adapter.actor_search then
                 if writes > 0 then rig.has_written = true end
                 if rig.has_written then adapter.actor_search.written() end

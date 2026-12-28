@@ -362,6 +362,10 @@ function D.draw()
         for k, ev in pairs(se.effective or {}) do imgui.text(L.f("性能模式下 %s：%s", k, tostring(ev))) end
         changed, v = imgui.checkbox(L.tr("截断到 0..1"), se.clamp)
         if changed then call("set_setting", { key = "clamp", value = v }) end
+        changed, v = imgui.checkbox(L.tr("根据眼睑间距自动校正眨眼"), se.blink_correction ~= false)
+        if changed then call("set_setting", { key = "blink_correction", value = v }) end
+        changed, v = imgui.checkbox(L.tr("减轻嘴唇、牙齿和眉毛穿模"), se.contact_correction ~= false)
+        if changed then call("set_setting", { key = "contact_correction", value = v }) end
         if se.scene_search_available ~= false then
             changed, v = imgui.checkbox(L.tr("始终搜索整个场景（其他猎人；名片自动）"), se.scene_search_always)
             if changed then call("set_setting", { key = "scene_search_always", value = v }) end

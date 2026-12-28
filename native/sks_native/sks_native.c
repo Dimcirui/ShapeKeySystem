@@ -24,6 +24,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "mesh_names.h"
+#include "mesh_blink.h"
 
 #define EXPORT __declspec(dllexport)
 #define REQUIRED_LUA "$LuaVersion: Lua 5.4.3 "
@@ -1136,6 +1137,10 @@ static void sks_register(lua_State *L)
         lua_newtable(L);
         lua_pushcfunction(L, l_mesh_names);
         lua_setfield(L, -2, !strcmp(active_mesh_format->game, "MHRISE") ? "rise_names" : "mesh_names");
+        if (active_mesh_format->blend>=64) {
+            lua_pushcfunction(L, l_blink_fit);
+            lua_setfield(L, -2, "blink_fit");
+        }
         lua_setglobal(L, "sks_native");
         return;
     }
@@ -1148,9 +1153,13 @@ static void sks_register(lua_State *L)
         { NULL, NULL } };
     lua_newtable(L);
     luaL_setfuncs(L, fns, 0);
-    if (active_mesh_format) {
+    if (active_mesh_format && strcmp(active_mesh_format->game,"MHWILDS")) {
         lua_pushcfunction(L, l_mesh_names);
         lua_setfield(L, -2, "mesh_names");
+    }
+    if (active_mesh_format) {
+        lua_pushcfunction(L, l_blink_fit);
+        lua_setfield(L, -2, "blink_fit");
     }
     lua_setglobal(L, "sks_native");
 }

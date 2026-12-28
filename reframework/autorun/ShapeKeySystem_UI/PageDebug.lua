@@ -128,7 +128,7 @@ end
 local function sks_settings_card(ctx, x, y, w)
     local se = ctx.st.settings
     local scene_search = se.scene_search_available ~= false
-    local c, h = card(x, y, w, "SKS 设置", 6, scene_search and 3 or 2)
+    local c, h = card(x, y, w, "SKS 设置", 6, scene_search and 4 or 3)
     c.row("捏脸滑块上限", function(sx, sw)
         local ch, v = W.slider("sculpt_max", sx, c.y, min(320, sw), 28, se.sculpt_max or 1, 1, 5, { step = 0.1, fmt = "%.1f" })
         if ch then setting(ctx, "sculpt_max", v) end
@@ -163,6 +163,11 @@ local function sks_settings_card(ctx, x, y, w)
     bx = bx + w1 + 24
     local c2, v2 = W.toggle("过场动画中驱动", bx, c.y, se.cutscene_drive == true)
     if c2 then setting(ctx, "cutscene_drive", v2) end
+    c.y = c.y + 34
+    local cb, vb, wb = W.toggle("根据眼睑间距自动校正眨眼", c.x, c.y, se.blink_correction ~= false)
+    if cb then setting(ctx, "blink_correction", vb) end
+    local cc, vc = W.toggle("减轻嘴唇、牙齿和眉毛穿模", c.x + wb + 24, c.y, se.contact_correction ~= false)
+    if cc then setting(ctx, "contact_correction", vc) end
     c.y = c.y + 34
     local c4, v4, w4 = W.toggle("画面外的其他角色暂停表情", c.x, c.y, se.npc_offscreen_pause ~= false)
     if c4 then setting(ctx, "npc_offscreen_pause", v4) end

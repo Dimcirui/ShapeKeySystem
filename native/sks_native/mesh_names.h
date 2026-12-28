@@ -19,6 +19,7 @@ typedef struct {
 static const MeshFormat mesh_formats[] = {
     {"MHRISE", {"player/mod/"}, 2109148288, 21091000, 128, 18,24,48,64,112,120},
     {"RE4", {"_chainsaw/character/", "_mercenaries/character/", "_anotherorder/character/"}, 221108797, 220822879, 168, 20,32,104,64,128,144},
+    {"MHWILDS", {"art/model/character/"}, 241111606, 240704828, 176, 20,48,120,80,144,152},
     {"RE9", {"character/"}, 250925211, 250904410, 176, 20,48,120,80,144,152},
     {"ONIMUSHA_WOTS", {"art/model/character/"}, 260209350, 250203152, 176, 20,48,120,80,144,152}
 };
@@ -127,6 +128,12 @@ done:
     return out;
 }
 
+static void mesh_stamp(char stamp[96], const BY_HANDLE_FILE_INFORMATION *info, unsigned n)
+{
+    snprintf(stamp,96,"%lu:%lu:%lu:%lu:%lu:%u",info->nFileIndexHigh,info->nFileIndexLow,
+             info->ftLastWriteTime.dwHighDateTime,info->ftLastWriteTime.dwLowDateTime,info->nFileSizeLow,n);
+}
+
 /* mesh_names(resource, count, previous_stamp) -> names, stamp | false, stamp (unchanged) | nil */
 static int l_mesh_names(lua_State *L)
 {
@@ -142,8 +149,7 @@ static int l_mesh_names(lua_State *L)
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(f,&info) || info.nFileSizeHigh) { CloseHandle(f); return 0; }
     char stamp[96];
-    snprintf(stamp,sizeof stamp,"%lu:%lu:%lu:%lu:%lu:%u",info.nFileIndexHigh,info.nFileIndexLow,
-             info.ftLastWriteTime.dwHighDateTime,info.ftLastWriteTime.dwLowDateTime,info.nFileSizeLow,(unsigned)n);
+    mesh_stamp(stamp,&info,(unsigned)n);
     bool same=old && !strcmp(stamp,old);
     char *names=same ? NULL : mesh_decode(active_mesh_format,f,info.nFileSizeLow,(unsigned)n);
     CloseHandle(f);

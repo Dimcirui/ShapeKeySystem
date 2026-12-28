@@ -16,6 +16,16 @@ end
 local function wait(sec) local t = os.clock() + sec; while os.clock() < t do end end
 
 local api = ShapeKeySystemAPI
+check(st.settings.blink_correction == true, "automatic blink correction defaults on")
+check(SKS.call("set_setting", {key="blink_correction", value=false}) and
+    st.settings.blink_correction == false, "disable automatic blink correction")
+check(SKS.call("set_setting", {key="blink_correction", value=true}) and
+    st.settings.blink_correction == true, "restore automatic blink correction")
+check(st.settings.contact_correction == true, "facial contact correction defaults on")
+check(SKS.call("set_setting", {key="contact_correction", value=false}) and
+    st.settings.contact_correction == false and st.settings.blink_correction, "contact switch independent of blink")
+check(SKS.call("set_setting", {key="contact_correction", value=true}) and
+    st.settings.contact_correction == true, "restore contact correction")
 check(type(api) == "table" and api.version == "1.1" and api == SKS.public, "global ShapeKeySystemAPI published")
 SKS.call("rescan"); ticks(80)
 local list = api.channels()

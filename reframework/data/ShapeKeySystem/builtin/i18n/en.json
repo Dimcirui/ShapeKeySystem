@@ -655,6 +655,8 @@
   "本游戏读不到眼球角度，视线微动直接驱动视线通道。": "This game gives no eye angles; gaze jitter drives the gaze channels directly.",
   "本版": "This version",
   "权重截断到 0..1": "Clamp weights to 0..1",
+  "根据眼睑间距自动校正眨眼": "Adjust blinks to the current eyelid gap",
+  "减轻嘴唇、牙齿和眉毛穿模": "Reduce lip, tooth and brow clipping",
   "条件结束后保持": "Hold after end",
   "条件表情更名为条件规则": "Condition expressions renamed to condition rules",
   "条件规则": "Condition rules",

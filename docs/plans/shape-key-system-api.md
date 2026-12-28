@@ -172,6 +172,22 @@ SKS.set_ui_open(b)   -- 告诉后端面板是否打开（影响第 1 节第 5 �
 
 `hotkey`、`hotkey_combo`（bool，默认 false：开启后需同时按住 `hotkey_mod`）、`hotkey_mod`（`Ctrl` / `Shift` / `Alt`，默认 `Ctrl`）、`ui_scale`、`font_scale`（0.8–1.6，默认 1：只放大文字，不改布局；ImGui 后端需要支持动态字号的 REFramework）、`block_input`（bool，默认 true：面板打开时屏蔽游戏操控；关闭后游戏照常操控）、`language`（`zh` / `en`，默认 `zh`：界面语言，见「界面语言」一节）、`scene_search_always`（bool，默认 true：每次扫描都搜索整个场景）、`periodic_scan_sec`（0–120 秒，默认 5，0 = 不定期重扫）、`write_epsilon`、`translate_keys`（bool，默认 false：形态键显示中文译名，只在 `language = "zh"` 时生效）、`ui_backend`（`auto` / `d2d` / `imgui`：面板绘制方式，`auto` = 装了 d2d 就用 d2d，否则 ImGui；想要的后端不存在时自动用另一个）、`window = {x, y, w, h}`、`expression_enabled`（bool，默认 true：关闭后不再读取游戏表情、不计算表情配置，游戏表情不再写入形态键，捏脸、条件规则、面部互动和其他插件的值照常写入；此时 `calibrate_eye_neutral` 返回 `E_BAD_ARGS`）、`expression_interval` / `actor_expression_interval`（1–4 的整数，默认 1：主角色 / 其他角色每 N 帧读取并计算一次表情，其余帧沿用上次的权重；多个角色错开帧更新，平滑时长不随间隔变化，权重被清空或播放跳转后立即更新）、`hold_face_bones`（bool，默认 false：禁用骨骼驱动的表情，只用形态键控制，见 3.8a）、`expression_shape_enabled` / `expression_bone_enabled`（bool，默认 true：读得到面部骨骼的游戏（字典里有适配器 `raw.is_bone` 认定的原始通道，`state.expression.has_bones`）里，分别开关游戏表情参数和面部骨骼两种来源，关掉的来源不再读取对应的关节（`Profile.game_raws_off` / `BoneReads.off`）；部位强度按开着的来源显示：`state.expression.show_shape` / `show_bone`，没有面部骨骼的游戏只有一条强度）、`npc_distance`（0–200 米，默认 20，0 = 不限：游戏中离玩家更远的其他角色暂停表情更新，保留最后一帧的权重，捏脸和驱动器照常写入；过场和菜单不受影响）、`npc_offscreen_pause`（bool，默认 true：游戏中头部在画面外的其他角色同样暂停）、`performance_mode`（bool，默认 false：`periodic_scan_sec`、`scene_search_always`、`write_epsilon`、`actor_expression_interval` 改用 30 秒 / 关 / 0.003 / 2 和用户设置中更省的一个，用户设置本身不变；定期重扫为 0 时保持 0。`settings.effective` 列出与用户设置不同的生效值）。修改后立即持久化。
 
+`blink_correction`（bool，默认 true）对应「根据眼睑间距自动校正眨眼」。通过 `set_setting` 切换，主角色和其他角色分别使用自己的捏脸值。关闭后恢复原始输出。配置和预设无需新增字段。
+
+SKS 在绑定时按实际资源路径读取 `natives/STM` 下的独立角色网格。原生插件在后台读取 LOD0 的顶点和形态键，用眨眼时靠拢的上下眼缘估算闭合距离。每一侧至少需要五对分布在眼宽不同位置的顶点。相同文件、通道数和眨眼键共享测量结果。更换网格后可用 `rescan` 重新绑定。
+
+只处理直接使用 `blink.L`、`blink.R` 或以 `min`、`max` 包裹闭眼信号的通道。已在节点内做减法等复合修正的通道、外部驱动独占的眨眼值和清零写入保持原状。写入前按本部件当前捏脸、条件表情和其他形态键的实际权重算出剩余行程，只压缩可能超出行程的眨眼。捏脸本身和驱动的平滑状态保持不变。
+
+内置读取器要求受支持的网格版本、对称包围盒和随位置存储法线的 11/10/11 位压缩形变。原生插件缺失、只有 PAK、尚在读取、通道表不匹配或配对不足时，沿用原始输出。此功能只限制眨眼键，不改变眼球、虹膜材质、脸部骨骼或其他独立的闭眼动作。
+
+`contact_correction`（bool，预览版默认 true）对应「减轻嘴唇、牙齿和眉毛穿模」。它和 `blink_correction` 可以分别通过 `set_setting` 开关。主角色和其他角色各自计算，切换后重新绑定。
+
+绑定时在同一次后台读取中找出张嘴时向两侧分离的上下唇缘，取 5 到 13 对采样点。对有独立牙齿位移或牙宽键的模型，按键的影响范围定位牙齿。根据压眉通道定位独立眉毛。定位用的键不会被激活。需要可读的 LOD0 三角形、16 位索引和可辨认的脸部表面。缺少某一区域的数据时跳过该区域。
+
+写入时从当前捏脸和表情权重估算接触。唇缘上下顺序颠倒且前后、左右仍相近时，只回退引起越界的抿嘴、收唇或抬下唇动作。按牙齿和眉毛采样点与局部脸部三角形的前后关系，限制上述嘴部动作、下巴前伸或同侧压眉。嘴巴开口处没有覆盖三角形时允许露齿。张嘴幅度、静态捏脸、外部独占值和平滑状态不变。不会创建组合形态键。没有相关动作时跳过，权重不变时复用结果。
+
+这是基于形态键的局部采样。未覆盖的顶点、骨骼蒙皮、材质透明、只有捏脸就已穿模或缺少可回退动作的情况，仍可能穿模。
+
 `hold_available` 表示当前适配器提供 `expression_joints` 与 `face_layers`；`hold_status` 是禁用骨骼表情的当前状态文字。二者属于运行能力，不写入设置文件。
 
 ### 3.8a 禁用骨骼表情

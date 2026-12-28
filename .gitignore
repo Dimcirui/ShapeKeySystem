@@ -22,6 +22,7 @@ toys/SKS_Mocap/live.json
 
 # harness / tool output
 local/performance/
+/work/face-contact/
 tests/out.txt
 tests/shots/
 tests/preview_shot.png

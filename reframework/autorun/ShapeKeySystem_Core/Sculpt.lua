@@ -793,6 +793,7 @@ local function value_for(key, part, preview)
     if not CondExpr.any() and not Touch.any() then return base end
     return S.mix(base, Touch.for_key(key.name, CondExpr.for_key(key.name, 0)))
 end
+S.value_for = value_for
 
 local function activate(t, i, want)
     local pos = t.active_pos[i]
