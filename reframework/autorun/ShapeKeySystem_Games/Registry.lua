@@ -11,6 +11,7 @@ R.list = {
     (require("ShapeKeySystem_Games.Wilds.Adapter")),
     (require("ShapeKeySystem_Games.Onimusha.Adapter")),
     (require("ShapeKeySystem_Games.Rise.Adapter")),
+    (require("ShapeKeySystem_Games.SF6.Adapter")),
 }
 
 -- "mhwilds", ...; nil when REFramework does not tell. Both call forms are tried: which one this

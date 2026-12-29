@@ -19,6 +19,7 @@ RE 引擎游戏的 REFramework 插件，用于操控游戏内的形态键（或�
 | 鬼武者：剑之道 | `ShapeKeySystem_Games/Onimusha/` | `bsControl` 关节、面部骨骼 |
 | 生化危机4 重制版 | `ShapeKeySystem_Games/RE4R/` | 主要角色均已适配：面部骨骼姿态、眼球旋转与原生修正输入；缺失面骨时从 Motion 动画读取 |
 | 生化危机9 镇魂曲 | `ShapeKeySystem_Games/RE9/` | 已适配里昂、格蕾丝：面部骨骼姿态、眼球旋转与原生修正输入；缺失面骨时从 Motion 动画读取 |
+| 街头霸王6 | `ShapeKeySystem_Games/SF6/` | 头部 Motion 里的 `CBFA` 控制量、眼球旋转；对战双方均可驱动 |
 
 后续要适配的游戏见 #17。
 
@@ -109,6 +110,7 @@ python test_re4r_performance.py # RE4R 缓存、输入回退及角色切换检�
 - [multi-game-adapter.md](docs/plans/multi-game-adapter.md)：游戏适配器接口
 - [onimusha-adapter.md](docs/plans/onimusha-adapter.md)：鬼武者适配的探查结果和待查问题
 - [re4r-adapter.md](docs/plans/re4r-adapter.md)：RE4R Leon 的信号来源、写入方式和后续适配
+- [sf6-adapter.md](docs/plans/sf6-adapter.md)：街霸6 的面部控制量、信号字典的依据和待查问题
 
 ## 第三方代码
 

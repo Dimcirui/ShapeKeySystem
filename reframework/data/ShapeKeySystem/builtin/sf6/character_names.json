@@ -1,0 +1,110 @@
+{
+  "schema": "sks.model_names/1",
+  "models": {
+    "esf001": {
+      "zh": "隆",
+      "en": "Ryu"
+    },
+    "esf002": {
+      "zh": "卢克",
+      "en": "Luke"
+    },
+    "esf003": {
+      "zh": "金伯莉",
+      "en": "Kimberly"
+    },
+    "esf004": {
+      "zh": "春丽",
+      "en": "Chun-Li"
+    },
+    "esf005": {
+      "zh": "曼侬",
+      "en": "Manon"
+    },
+    "esf006": {
+      "zh": "桑吉尔夫",
+      "en": "Zangief"
+    },
+    "esf007": {
+      "zh": "JP",
+      "en": "JP"
+    },
+    "esf008": {
+      "zh": "达尔西姆",
+      "en": "Dhalsim"
+    },
+    "esf009": {
+      "zh": "嘉米",
+      "en": "Cammy"
+    },
+    "esf010": {
+      "zh": "肯",
+      "en": "Ken"
+    },
+    "esf011": {
+      "zh": "迪·杰",
+      "en": "Dee Jay"
+    },
+    "esf012": {
+      "zh": "莉莉",
+      "en": "Lily"
+    },
+    "esf013": {
+      "zh": "A.K.I.",
+      "en": "A.K.I."
+    },
+    "esf014": {
+      "zh": "拉希德",
+      "en": "Rashid"
+    },
+    "esf015": {
+      "zh": "布兰卡",
+      "en": "Blanka"
+    },
+    "esf016": {
+      "zh": "蛛俐",
+      "en": "Juri"
+    },
+    "esf017": {
+      "zh": "玛丽莎",
+      "en": "Marisa"
+    },
+    "esf018": {
+      "zh": "古烈",
+      "en": "Guile"
+    },
+    "esf019": {
+      "zh": "艾德",
+      "en": "Ed"
+    },
+    "esf020": {
+      "zh": "本田",
+      "en": "E. Honda"
+    },
+    "esf021": {
+      "zh": "杰米",
+      "en": "Jamie"
+    },
+    "esf022": {
+      "zh": "豪鬼",
+      "en": "Akuma"
+    },
+    "esf026": {
+      "zh": "维加",
+      "en": "M. Bison"
+    },
+    "esf027": {
+      "zh": "特瑞",
+      "en": "Terry"
+    },
+    "esf029": {
+      "en": "Elena"
+    },
+    "esf030": {
+      "en": "C. Viper"
+    },
+    "esf032": {
+      "en": "Ingrid"
+    }
+  }
+}

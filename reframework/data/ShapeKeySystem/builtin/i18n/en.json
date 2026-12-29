@@ -367,6 +367,7 @@
   "崛起": "Rise",
   "崛起支持条件规则": "Rise supports condition rules",
   "崛起面部标定文件无法读取": "Cannot read the Rise face calibration file.",
+  "CBFA 编号必须为 0..209": "The CBFA number must be 0..209",
   "左右转": "Yaw",
   "左右镜像": "Mirror",
   "左眼": "Left eye",
