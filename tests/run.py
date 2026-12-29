@@ -204,6 +204,12 @@ shutil.copytree(os.path.join(GAME, "data", "ShapeKeySystem", "builtin"), os.path
 L5, G5, _ = boot(data5)
 L5.execute(open(os.path.join(HERE, "mock_sks.lua"), encoding="utf-8").read())
 L5.execute(open(os.path.join(HERE, "tests_rise.lua"), encoding="utf-8").read())
+# the real Street Fighter 6 adapter: two fighters, one with the control joints of its face
+data9 = tempfile.mkdtemp(prefix="sks_sf6_")
+shutil.copytree(os.path.join(GAME, "data", "ShapeKeySystem", "builtin"), os.path.join(data9, "ShapeKeySystem", "builtin"))
+L9, G9, _ = boot(data9)
+L9.execute(open(os.path.join(HERE, "mock_sks.lua"), encoding="utf-8").read())
+L9.execute(open(os.path.join(HERE, "tests_sf6.lua"), encoding="utf-8").read())
 data4 = tempfile.mkdtemp(prefix="sks_re4r_")
 shutil.copytree(os.path.join(GAME, "data", "ShapeKeySystem", "builtin"), os.path.join(data4, "ShapeKeySystem", "builtin"))
 L4, G4, _ = boot(data4)
