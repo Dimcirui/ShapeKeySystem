@@ -7,10 +7,11 @@
 local V = {}
 
 V.name = "ShapeKeySystem"
-V.number = "1.32.0"
+V.number = "1.33.0"
 V.author = "Dimcirui, MK, funnyguyz, Kevin, Motoka, Moon"
 
 V.history = {
+    { version = "1.33.0", notes = "支持《街头霸王6》" },
     { version = "1.32.0", notes = "根据捏脸调整眨眼幅度；减轻嘴唇、牙齿和眉毛穿模" },
     { version = "1.31.0", notes = "鬼武者可分别调节形态键与骨骼表情；支持从散装网格读取形态键原名" },
     { version = "1.30.0", notes = "RE9 支持形态键与骨骼双驱动、拍照表情和战斗条件" },
