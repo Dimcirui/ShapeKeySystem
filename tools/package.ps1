@@ -145,7 +145,7 @@ try {
         name = "ShapeKeySystem"
         version = $version
         author = "Dimcirui, MK, funnyguyz, Kevin, Motoka, Moon"
-        description = "Drives character shape keys (ARKit / Shinano / MMD, etc.) from the game's own expressions, with live sculpting, condition rules and face touch. Supports Monster Hunter Wilds, Monster Hunter Rise, Resident Evil 4 Remake, Resident Evil Requiem and Onimusha: Way of the Sword. Requires REFramework."
+        description = "Drives character shape keys (ARKit / Shinano / MMD, etc.) from the game's own expressions, with live sculpting, condition rules and face touch. Supports Monster Hunter Wilds, Monster Hunter Rise, Resident Evil 4 Remake, Resident Evil Requiem, Onimusha: Way of the Sword and Street Fighter 6. Requires REFramework."
     }
     if ($hasShot) { $info.screenshot = "screenshot.jpg" }
     Add-Bytes "ShapeKeySystem/modinfo.ini" (Write-ModInfo $info)
