@@ -5,6 +5,16 @@ local NameHash = require("ShapeKeySystem_Core.NameHash")
 HASH = NameHash.hash
 
 local function strip(self, m, ...) return self[m:match("^([%w_]+)")](self, ...) end
+-- engine calls, whether made by name or through a method object
+local calls = 0
+local function counted(o)
+    for k, f in pairs(o) do
+        if type(f) == "function" and k ~= "call" and k ~= "get_address" then
+            o[k] = function(...) calls = calls + 1; return f(...) end
+        end
+    end
+    return o
+end
 local next_address = 0x100000
 local function address() next_address = next_address + 0x10; return next_address end
 
@@ -28,8 +38,8 @@ local function mesh_of(path, channels)
         s.weights[i + 1] = w
     end
     m.getBlendShapeChannelWeightParam = function(s, i) return s.weights[i + 1] or 0 end
-    m.getMesh = function(s) return { call = function(_, k) if k == "get_ResourcePath" then return s.path end end } end
-    return m
+    m.getMesh = function(s) return { call = function(_, k) if k == "get_ResourcePath" then calls = calls + 1; return s.path end end } end
+    return counted(m)
 end
 
 local function joint(px, py, pz)
@@ -50,18 +60,23 @@ local function node(name, opts)
     go.getComponent = function(_, t)
         if t == "via.render.Mesh" then return tr._mesh end
         if t == "via.motion.Motion" and tr.motion then
-            return { call = function(_, k, i)
+            -- add_controls puts another component on the head; the old one keeps answering with its own controls
+            local controls, addr = tr.controls, tr.motion_addr
+            local function position(i)
+                return controls and i >= 181 and i < 391 and { x = 0, y = 0, z = controls[i - 181] } or nil
+            end
+            return { get_address = function() return addr end,
+                getCalculatedLocalPosition = function(_, i) calls = calls + 1; return position(i) end,
+                call = function(_, k, i)
+                calls = calls + 1
                 -- the mesh's joints first, then the ones the joint map adds: CBFA_000..209
-                local extra = tr.controls and 210 or 0
+                local extra = controls and 210 or 0
                 if k == "get_JointCount" then return 181 + extra end
                 if k == "getJointIndexByNameHash(System.UInt32)" then
                     for n = 0, extra - 1 do if HASH(string.format("CBFA_%03d", n)) == i then return 181 + n end end
                     return -1
                 end
                 if k == "getJointNameHashByIndex(System.Int32)" then return i >= 181 and HASH(string.format("CBFA_%03d", i - 181)) or 7 end
-                if k == "getCalculatedLocalPosition(System.Int32)" then
-                    return i >= 181 and i < 181 + extra and { x = 0, y = 0, z = tr.controls[i - 181] } or nil
-                end
                 if k:find("^getLayer%(") or k == "getLayer" then
                     return i == 0 and { call = function(_, f) return f == "get_MotionBankID" and 7 or 12 end } or nil
                 end
@@ -69,7 +84,7 @@ local function node(name, opts)
             end }
         end
     end
-    tr.motion = opts.motion
+    tr.motion, tr.motion_addr = opts.motion, address()
     tr.get_address = function() return tr.addr end
     tr.get_GameObject = function() return go end
     tr.getJointByName = function(s, n) return s._joints[n] end
@@ -82,7 +97,8 @@ local function node(name, opts)
     end
     for _, k in ipairs(opts.kids or {}) do k.parent = tr; tr.kids[#tr.kids + 1] = k end
     tr.go = go
-    return tr
+    counted(go)
+    return counted(tr)
 end
 
 local function face_joints()
@@ -93,7 +109,7 @@ end
 -- the 210 control joints the game adds to the face's Motion (the skeleton does not have them); the first
 -- one is always on
 local function add_controls(tr)
-    tr.motion, tr.controls = true, {}
+    tr.motion, tr.motion_addr, tr.controls = true, address(), {}
     for n = 0, 209 do tr.controls[n] = n == 0 and 0.01 or 0 end
 end
 
@@ -210,7 +226,26 @@ players[1] = behaviour(twin.root)
 check(same(A.additional_faces(), twin.head) and A.actor_of(twin.head) == "esf005", "mirror match: the second copy of the same fighter")
 players[1] = behaviour(P2.root)
 scene.roots = { P1.root, P2.root }
-check(same(A.additional_faces(), P2.head), "fighters found by both the battle and the scene are listed once")
+scene.searches = 0
+check(same(A.additional_faces(), P2.head) and scene.searches == 0, "in a battle the scene is not searched: the players are the fighters")
+
+-- before a match the game names every fighter's objects esf001v00; the mesh files still tell them apart
+local shown = { fighter("esf021", "001", { "jawOpen" }), fighter("esf005", "001", { "jawOpen" }) }
+for _, f in ipairs(shown) do f.root._name = "esf001v00" end
+check(A.actor_of(shown[1].head) == "esf021" and A.actor_of(shown[2].head) == "esf005", "a fighter shown under another name is known by its mesh")
+battle.on, scene.roots = false, { shown[1].root, shown[2].root }
+local found = #A.additional_faces() + #A.faces(A.primary_root())
+check(found == 2 and scene.searches > 0, "outside battle both are found by the search (" .. found .. ")")
+battle.on, scene.roots = true, { P1.root, P2.root }
+
+-- player 1 is not there yet: player 2 does not take its place, not through the scene search either
+players[0], scene.roots = nil, { P2.root }
+check(A.primary_root() == nil and A.primary_source == nil and not A.gate(), "player 2 alone in the battle: no main character yet")
+players[0], scene.roots = behaviour(P1.root), { P1.root, P2.root }
+check(A.primary_root() == P1.root and A.gate(), "player 1 is the main character once it is there")
+players[0] = behaviour(node("SomeAvatar"))
+check(A.primary_root() == P2.root, "player 1 is there but is no fighter: player 2 is the main character")
+players[0] = behaviour(P1.root)
 
 -- a mod that removes the head object: the body anchors the rig, so sculpt values still work
 table.remove(P1.root.kids)
@@ -302,6 +337,78 @@ check(key and A.raw.label(key) == "CBFA_048" and A.raw.parse(48) == key and A.ra
     and A.raw.parse("smile.L") == nil and A.raw.parse(1.5) == nil, "a control is written CBFA_NNN, 000 to 209")
 local function wait(seconds) local till = os.clock() + seconds; while os.clock() < till do end end
 local function read(handle) local P = {}; A.read(handle, P, 100); return P end
+-- a fighter as large as the game's: 21 objects below it, 17 of them parts
+for _, f in ipairs({ P1, P2 }) do
+    for n = 0, 13 do
+        local prop = node(f.root._name .. "_0_" .. n, { mesh = mesh_of("product/model/esf/prop_" .. n .. ".mesh", {}) })
+        prop.parent = f.root
+        table.insert(f.root.kids, 2, prop)
+    end
+    for _, name in ipairs({ "SA_Light", "Attack_Receive", "Fighter_CharaLight" }) do
+        local extra = node(name)
+        extra.parent = f.root
+        f.root.kids[#f.root.kids + 1] = extra
+    end
+end
+SKS.call("rescan"); ticks(90)
+local total, most, quiet = 0, 0, 0
+for _ = 1, 240 do
+    calls = 0
+    ticks(1)
+    total, most = total + calls, math.max(most, calls)
+    if calls < 200 then quiet = quiet + 1 end
+end
+print(string.format("SF6 engine calls per frame: %.0f on average, %d at most, under 200 in %d of 240 frames", total / 240, most, quiet))
+check(total / 240 < 110 and most < 300, "a frame of a match costs few engine calls, the one that lists the fighters too")
+A.cache_begin()
+calls = 0
+A.signature(P1.root)
+local once = calls
+A.capture_layout(P1.root, P1.head, { { mesh = P1.body._mesh, n = 5 } })
+A.signature(P1.root)
+check(calls - once < 60, string.format("one callback reads the parts once (%d calls, then %d)", once, calls - once))
+A.cache_end()
+
+-- the per-frame stand-in for the signature
+local function layout_of(f)
+    local list = {}
+    for _, tr in ipairs({ f.body }) do list[1] = { mesh = tr._mesh, n = #tr._mesh.channels } end
+    return A.capture_layout(f.root, f.head, list)
+end
+local layout = layout_of(P1)
+check(layout and A.layout_valid(P1.root, layout), "unchanged parts are valid")
+local spark = node("epv_spark")
+spark.parent = P1.root
+table.insert(P1.root.kids, 1, spark)
+check(A.layout_valid(P1.root, layout), "an effect object in front of the parts changes nothing")
+table.remove(P1.root.kids, 1)
+check(A.layout_valid(P1.root, layout) and not A.layout_valid(P2.root, layout), "another fighter is not the same layout")
+local body_mesh = P1.body._mesh
+P1.body._mesh = mesh_of(body_mesh.path, KEYS_P1)
+check(not A.layout_valid(P1.root, layout), "a replaced mesh with shape keys is noticed at once")
+P1.body._mesh = body_mesh
+local function noticed(limit)
+    for n = 1, limit do if not A.layout_valid(P1.root, layout) then return n end end
+end
+P1.hair_mesh.path = P1.hair_mesh.path:gsub("001", "002")
+check(noticed(17), "a costume swapped in place is noticed within one turn of the parts")
+P1.hair_mesh.path = P1.hair_mesh.path:gsub("002", "001")
+check(noticed(34) == nil, "and the same costume again is valid")
+local weapon = node("esf005v00_0_90", { mesh = mesh_of("product/model/esf/weapon.mesh", { "a" }) })
+weapon.parent = P1.root
+P1.root.kids[#P1.root.kids + 1] = weapon
+check(not A.layout_valid(P1.root, layout), "a part that appears is noticed")
+P1.root.kids[#P1.root.kids] = nil
+local hair_at
+for i, k in ipairs(P1.root.kids) do if k == P1.hair then hair_at = i end end
+table.remove(P1.root.kids, hair_at)
+check(not A.layout_valid(P1.root, layout), "a part that is gone is noticed")
+table.insert(P1.root.kids, hair_at, P1.hair)
+weapon.parent = P1.body
+P1.body.kids[1] = weapon
+check(layout_of(P1) == nil, "a part below another part: the signature is compared instead")
+P1.body.kids[1] = nil
+
 -- the game rebuilds the joint list: the index is looked up again
 local late = fighter("esf006", "001", { "jawOpen" })
 local handle = A.bind(late.head, { key })
@@ -310,6 +417,10 @@ add_controls(late.head)
 late.head.controls[48] = 0.007
 wait(1.1)
 check(near(read(handle)[key], 0.7), "controls that appear later are picked up without a rescan")
+add_controls(late.head)
+late.head.controls[48] = 0.002
+wait(1.1)
+check(near(read(handle)[key], 0.2), string.format("a replaced Motion is read instead of the old one (%.2f)", read(handle)[key]))
 
 -- the dictionary
 local Profile = require("ShapeKeySystem_Core.Profile")
@@ -355,6 +466,28 @@ local face_snap = A.native_snapshot({ face = P1.head })
 check(face_snap and near(face_snap.outputs.CBFA_065 or 0, 0.7) and face_snap.outputs.CBFA_066 == nil, "and the controls that are on")
 control(65, 0)
 check(snap and snap.motion == "7/12" and snap.fighter == "esf005" and type(snap.source) == "string", "and the face motion")
+
+-- player 1 has shape keys but none a profile drives: nothing to rescan while the parts stay the same
+local function run(seconds)
+    local till = os.clock() + seconds
+    while os.clock() < till do
+        ticks(1)
+        wait(0.01)
+    end
+end
+local plain = fighter("esf002", "001", { "Waist_thin", "Mystery_key" })
+players[0] = behaviour(plain.root)
+scene.roots = { plain.root, P2.root }
+SKS.call("set_setting", { key = "periodic_scan_sec", value = 1 }); ticks(90); run(1.2)
+local last_scan = st.scene.last_scan
+run(2.5)
+check(#st.scene.rigs == 0 and #st.scene.parts == 1, "a fighter without a driven face: parts, no rig")
+check(st.scene.last_scan == last_scan, "its unchanged parts are not scanned again")
+plain.body._mesh = mesh_of(plain.body_mesh.path, { "eyeBlinkLeft", "eyeBlinkRight", "jawOpen" })
+run(2.5)
+check(st.scene.last_scan ~= last_scan and #st.scene.rigs == 1, "a mesh with a face in its place is found")
+SKS.call("set_setting", { key = "periodic_scan_sec", value = 5 })
+players[0] = behaviour(P1.root)
 
 -- outside battle: a scene search, repeated at most once a second while nothing is there
 battle.on, scene.roots = false, {}

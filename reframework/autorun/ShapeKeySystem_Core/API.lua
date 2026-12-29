@@ -1547,7 +1547,10 @@ local function do_scan()
     -- inspect_gameplay_only: menus, previews and cutscene searches find faces outside the primary
     -- root, so there the root's signature cannot tell that nothing changed
     local copies = A.inspect_gameplay_only and (C.menu or C.preview_open or C.cs_scene_search)
-    if A.inspect_before_scan and not copies and not C.scan_force and #C.rigs > 0 then
+    -- without a rig a scan is still worth running (a mesh may have loaded since), unless the signature
+    -- names each mesh and its channel count (`signature_has_channels`)
+    local known = #C.rigs > 0 or A.signature_has_channels and #(C.instances or {}) > 0
+    if A.inspect_before_scan and not copies and not C.scan_force and known then
         local root = Scene.primary_root()
         local addr = root_address(root)
         local same = addr ~= nil and addr == C.scan_root_addr and Scene.children_signature(root) == C.sig

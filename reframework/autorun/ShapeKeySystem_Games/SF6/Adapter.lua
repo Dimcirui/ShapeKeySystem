@@ -17,13 +17,15 @@
 -- - Writes are bounded by the managed weight list (`strict_bounds`), and prepare_parts raises a weight
 --   count of 0 only when that list is already long enough: writing past the buffer can freeze the game.
 -- - Engine objects are kept only in a rig's handle, which Core drops with the rig; a menu fighter is
---   remembered by name.
+--   remembered by name, a layout holds addresses.
+-- - What runs every frame stays small: reading every part of a fighter takes over 200 engine calls.
 local B = require("ShapeKeySystem_Core.BoneSignals")
 local L = require("ShapeKeySystem_Core.I18n")
 local Profile = require("ShapeKeySystem_Core.Profile")
 local Pr = require("ShapeKeySystem_Core.Procedural")
 local X = require("ShapeKeySystem_Core.Expression")
 local NameHash = require("ShapeKeySystem_Core.NameHash")
+local MotionScan = require("ShapeKeySystem_Core.MotionScan")
 local Trail = require("ShapeKeySystem_Core.Trail")
 local A = {
     id = "sf6",
@@ -31,7 +33,7 @@ local A = {
     terms = { primary = "主角色", part = "部件" },
     hash_names = true, hash_item_only = true,
     strict_bounds = true, batch_weights = true,
-    scene_search = false, inspect_before_scan = true,
+    scene_search = false, inspect_before_scan = true, signature_has_channels = true,
     scoped_bindings = true, instance_auto_profile = true, skip_empty_actors = true,
 }
 
@@ -41,7 +43,10 @@ local BODY = "^esf%d%d%dv%d%d_00$"
 local PART = "^esf%d%d%dv%d%d_"
 local SEARCH_EVERY = 1   -- seconds between scene searches while no fighter is known
 
+local RECHECK = 1        -- seconds between full looks at what a cheaper check covers in between
+
 local T_MOTION, T_MESH
+local M = {}   -- method objects of the calls that run every frame, set by A.init
 
 local function q(obj, method, ...)
     if obj == nil then return nil end
@@ -50,24 +55,60 @@ local function q(obj, method, ...)
     return nil
 end
 
-local function go_name(tr)
-    local name = q(q(tr, "get_GameObject"), "get_Name")
-    return type(name) == "string" and name or ""
+local function m(obj, method, ...)
+    if obj == nil then return nil end
+    local ok, v = pcall(method.call, method, obj, ...)
+    if ok then return v end
+    return nil
 end
-
-local function mesh_of(tr) return q(q(tr, "get_GameObject"), "getComponent(System.Type)", T_MESH) end
 
 local function address(o)
     local ok, v = pcall(function() return o:get_address() end)
     return ok and v or nil
 end
 
+-- One engine callback asks for the same objects many times: between cache_begin and cache_end the first
+-- answer is reused, by object address.
+local cache = { on = false, hit = false, root = nil }
+local KINDS = { "names", "meshes", "files", "channels", "parts", "faces" }
+local function clear(on)
+    cache.on, cache.hit, cache.root = on, false, nil
+    for _, kind in ipairs(KINDS) do
+        if not cache[kind] or next(cache[kind]) ~= nil then cache[kind] = {} end
+    end
+end
+clear(false)
+function A.cache_begin() clear(true) end
+function A.cache_end() clear(false) end
+local function remembered(kind, read)
+    return function(o)
+        local key = cache.on and o ~= nil and address(o)
+        if not key then return read(o) end
+        local known = cache[kind]
+        if known[key] == nil then known[key] = read(o) or false end
+        return known[key] or nil
+    end
+end
+
+local go_name = remembered("names", function(tr)
+    local name = m(m(tr, M.object), M.name)
+    return type(name) == "string" and name or ""
+end)
+
+local mesh_of = remembered("meshes", function(tr) return m(m(tr, M.object), M.component, T_MESH) end)
+
+-- Object names are the same for every costume; the mesh file name is not: esf005_001_01.
+local mesh_name = remembered("files", function(mesh)
+    local path = q(q(mesh, "getMesh"), "get_ResourcePath")
+    return type(path) == "string" and path:lower():gsub("\\", "/"):match("([^/]+)%.mesh") or nil
+end)
+
 -- children of tr, at most n
 local function children(tr, n)
-    local out, c = {}, q(tr, "get_Child")
+    local out, c = {}, m(tr, M.child)
     while c and #out < n do
         out[#out + 1] = c
-        c = q(c, "get_Next")
+        c = m(c, M.next)
     end
     return out
 end
@@ -100,8 +141,10 @@ function A.is_part(name)
     return type(name) == "string" and (name:match(PART) ~= nil or is_head(name))
 end
 
+local channels_of = remembered("channels", function(mesh) return q(mesh, "get_BlendShapeChannelNum") end)
+
 -- every part mesh below a fighter; parts can hang under one another
-function A.parts(root)
+A.parts = remembered("parts", function(root)
     local out = {}
     local function visit(tr, depth)
         for _, c in ipairs(children(tr, 128)) do
@@ -113,22 +156,27 @@ function A.parts(root)
     end
     visit(root, 1)
     return out
-end
+end)
 
-function A.face_rank(tr)
-    local name = go_name(tr)
-    return is_head(name) and 2 or name:match(BODY) and 1 or 0
-end
+local function rank_of(name) return is_head(name) and 2 or name:match(BODY) and 1 or 0 end
+function A.face_rank(tr) return rank_of(go_name(tr)) end
 function A.is_face(tr) return tr ~= nil and A.face_rank(tr) > 0 end
 
-local function face_of(root)
+local face_of = remembered("faces", function(root)
+    if not root then return nil end
     local best, rank = nil, 0
-    for _, part in ipairs(root and A.parts(root) or {}) do
-        local r = A.face_rank(part)
-        if r > rank then best, rank = part, r end
+    local function visit(tr, depth)
+        for _, c in ipairs(children(tr, 128)) do
+            local name = go_name(c)
+            local r = rank_of(name)
+            if r > rank and mesh_of(c) then best, rank = c, r end
+            if rank < 2 and depth < 3 and name:sub(1, 3) == "esf" then visit(c, depth + 1) end
+            if rank == 2 then return end
+        end
     end
+    visit(root, 1)
     return best
-end
+end)
 
 function A.faces(root)
     local face = face_of(root)
@@ -136,19 +184,26 @@ function A.faces(root)
 end
 function A.face_root(face) return root_above(face) or q(face, "get_Parent") end
 
--- The battle's player objects, player 1 first.
-local function battle_roots()
-    local out = {}
-    local ok, list = pcall(function()
-        return sdk.find_type_definition("gBattle"):get_field("PBManager"):get_data():get_field("Players")
+-- The battle's fighter of player i (0 or 1), and whether that player's object is there at all.
+local manager
+local function battle_root(i)
+    local ok, player = pcall(function()
+        manager = manager or sdk.find_type_definition("gBattle"):get_field("PBManager")
+        return manager:get_data():get_field("Players")[i]
     end)
-    if not ok or not list then return out end
-    for i = 0, 1 do
-        local got, player = pcall(function() return list[i] end)
-        local root = got and player and root_in(q(q(player, "get_GameObject"), "get_Transform"), 2)
-        if root then out[#out + 1] = root end
-    end
-    return out
+    local tr = ok and player and q(q(player, "get_GameObject"), "get_Transform")
+    if not tr then return nil, false end
+    return root_in(tr, 2), true
+end
+
+-- The main character of a battle, and whether player 1 is still missing while player 2 is there. A player
+-- object that holds no fighter is not missing: then player 2 is the main character.
+local function battle_main()
+    local root, there = battle_root(0)
+    if root then return root, false end
+    local other = battle_root(1)
+    if there then return other, false end
+    return nil, other ~= nil
 end
 
 local function current_scene()
@@ -159,21 +214,24 @@ local function current_scene()
     return ok and scene or nil
 end
 
--- every fighter that owns an animated object (expensive: lists every Motion component)
+-- every fighter that owns an animated object (expensive: lists every Motion component; the ones that turned
+-- out not to be a fighter's are skipped by address)
+local motions = MotionScan.new()
+require("ShapeKeySystem_Core.Perf").reporter(function() return MotionScan.report(motions, "fighter search") end)
 local function scene_roots()
     local out, seen = {}, {}
     local list = q(current_scene(), "findComponents(System.Type)", T_MOTION)
-    for i = 0, (q(list, "get_Length") or 0) - 1 do
-        local tr = q(q(q(list, "GetValue(System.Int32)", i), "get_GameObject"), "get_Transform")
-        if tr and go_name(tr):sub(1, 3) == "esf" then
-            local root = root_above(tr)
-            local a = root and address(root)
-            if a and not seen[a] then
-                seen[a] = true
-                out[#out + 1] = root
-            end
+    if not list then return out end
+    MotionScan.each(motions, list, function(component)
+        local tr = q(q(component, "get_GameObject"), "get_Transform")
+        local root = tr and go_name(tr):sub(1, 3) == "esf" and root_above(tr) or nil
+        local a = root and address(root)
+        if a and not seen[a] then
+            seen[a] = true
+            out[#out + 1] = root
         end
-    end
+        return a ~= nil
+    end)
     return out
 end
 
@@ -194,17 +252,11 @@ local function menu_root()
     return nil
 end
 
--- One engine callback asks for the main character many times: between cache_begin and cache_end the
--- first answer is reused.
-local cache = { on = false, hit = false, root = nil }
-function A.cache_begin() cache.on, cache.hit, cache.root = true, false, nil end
-function A.cache_end() cache.on, cache.hit, cache.root = false, false, nil end
-
 function A.primary_root()
     if cache.on and cache.hit then return cache.root end
-    local root = battle_roots()[1]
+    local root, missing = battle_main()
     A.primary_source = root and "battle" or nil
-    if not root then
+    if not root and not missing then
         root = menu_root()
         A.primary_source = root and "scene" or nil
     end
@@ -212,9 +264,16 @@ function A.primary_root()
     return root
 end
 
+-- Asked every frame: a fighter that had a face is looked at again after RECHECK seconds.
+local ready = { root = nil, till = 0 }
 function A.primary_ready()
     local root = A.primary_root()
-    return root ~= nil and face_of(root) ~= nil
+    local at, now = root and address(root), os.clock()
+    if not at then return false end
+    if ready.root == at and now < ready.till then return true end
+    ready.root = face_of(root) and at or nil
+    ready.till = now + RECHECK
+    return ready.root ~= nil
 end
 
 function A.gate()
@@ -223,12 +282,13 @@ function A.gate()
 end
 
 -- ---- characters (Core/Actors.lua): the person is the fighter, whatever the costume
-function A.actor_of(face)
-    local root = root_above(face)
-    return root and go_name(root):match(ROOT) or nil
-end
 function A.actor_of_part(p)
     return type(p) == "string" and p:lower():gsub("\\", "/"):match("([^/]*)$"):match("^(esf%d%d%d)[_v]") or nil
+end
+-- By the face's mesh file: before a match the game names the objects of every fighter esf001v00.
+function A.actor_of(face)
+    local root = root_above(face)
+    return root and (A.actor_of_part(mesh_name(mesh_of(face))) or go_name(root):match(ROOT)) or nil
 end
 -- the fighter ids with a head mesh; 023 and 024 have none
 A.actor_ids = {}
@@ -249,18 +309,13 @@ function A.additional_faces()
             end
         end
     end
-    add(battle_roots())
-    add(scene_roots())
+    -- in a battle the search would only find the two players again, and it is the slowest call here
+    if A.primary_source == "battle" then add({ (battle_root(1)) }) else add(scene_roots()) end
     return out
 end
 function A.instances_ready() return A.primary_ready(), false end
 
 -- ---- parts
--- Object names are the same for every costume; the mesh file name is not: esf005_001_01.
-local function mesh_name(mesh)
-    local path = q(q(mesh, "getMesh"), "get_ResourcePath")
-    return type(path) == "string" and path:lower():gsub("\\", "/"):match("([^/]+)%.mesh") or nil
-end
 function A.part_id(tr, _, _, mesh)
     return ((mesh_name(mesh or mesh_of(tr)) or go_name(tr)):gsub("[^%w_%-]", "_"))
 end
@@ -284,9 +339,56 @@ function A.signature(root)
     for _, tr in ipairs(A.parts(root)) do
         local mesh = mesh_of(tr)
         out[#out + 1] = go_name(tr) .. "@" .. tostring(address(mesh) or "-") .. ":" .. tostring(mesh_name(mesh))
-            .. "#" .. tostring(q(mesh, "get_BlendShapeChannelNum"))
+            .. "#" .. tostring(channels_of(mesh))
     end
     return table.concat(out, "|")
+end
+
+-- What Core compares every frame instead of the signature (Scene.runtime_signature): the parts below the
+-- fighter by address, the mesh components that have shape keys, and one part in full, each in its turn.
+-- Objects that are no parts (effects, lights) come and go. No layout when a part hangs below another one.
+function A.capture_layout(root, _, parts)
+    local top, keyed = address(root), {}
+    if not top then return nil end
+    for _, part in ipairs(parts) do keyed[address(part.mesh) or 0] = true end
+    local layout = { root = top, parts = {}, other = {}, turn = 0 }
+    for _, tr in ipairs(A.parts(root)) do
+        local at, mesh = address(tr), mesh_of(tr)
+        local mesh_at = address(mesh)
+        if not at or not mesh_at or address(q(tr, "get_Parent")) ~= top then return nil end
+        layout.parts[#layout.parts + 1] = { at = at, mesh = mesh_at, keyed = keyed[mesh_at],
+            name = mesh_name(mesh), channels = channels_of(mesh) }
+        layout.other[at] = false
+    end
+    for _, tr in ipairs(children(root, 128)) do
+        local at = address(tr)
+        if at and layout.other[at] == nil then layout.other[at] = true end
+    end
+    return #layout.parts > 0 and layout or nil
+end
+
+function A.layout_valid(root, layout)
+    if address(root) ~= layout.root then return false end
+    layout.turn = layout.turn % #layout.parts + 1
+    local i, c = 1, m(root, M.child)
+    for _ = 1, 128 do
+        if not c then break end
+        local at, want = address(c), layout.parts[i]
+        if want and at == want.at then
+            if want.keyed or i == layout.turn then
+                local mesh = mesh_of(c)
+                if address(mesh) ~= want.mesh then return false end
+                if i == layout.turn and (mesh_name(mesh) ~= want.name
+                    or channels_of(mesh) ~= want.channels) then return false end
+            end
+            i = i + 1
+        elseif not layout.other[at] then
+            if layout.other[at] == false or A.is_part(go_name(c)) and mesh_of(c) then return false end
+            layout.other[at] = true
+        end
+        c = m(c, M.next)
+    end
+    return i > #layout.parts
 end
 
 function A.prepare_parts(parts)
@@ -331,7 +433,7 @@ local function control_index(motion, n)
     return nil
 end
 local function control_value(motion, index)
-    local p = index and q(motion, "getCalculatedLocalPosition(System.Int32)", index)
+    local p = index and m(motion, M.position, index)
     return p and B.finite(p.z) and p.z or nil
 end
 
@@ -349,15 +451,14 @@ end
 -- fallback_group "half" in signals.json: a control that moves the face half as far as the main one
 local HALF = Profile.FALLBACK_MIX .. "half"
 
-local RECHECK = 1   -- seconds between looks at the Motion's joint list, which the game can build late or again
-
+-- looked at every RECHECK seconds: the game can replace the head's Motion, and build its joint list late or again
 local function find_controls(h)
-    local motion = h.motion or motion_component(h.face)
-    local count, built = q(motion, "get_JointCount"), q(motion, "get_SkeletonConstructCount")
-    if h.motion and count == h.count and built == h.built then return end
+    local motion = motion_component(h.face)
+    local at, count, built = address(motion), q(motion, "get_JointCount"), q(motion, "get_SkeletonConstructCount")
+    if h.motion and at == h.at and count == h.count and built == h.built then return end
     h.motion, h.index = nil, {}
     if not control_index(motion, 0) then return end
-    h.motion, h.count, h.built = motion, count, built
+    h.motion, h.at, h.count, h.built = motion, at, count, built
     for _, key in ipairs(h.keys) do h.index[key] = control_index(motion, key) end
 end
 
@@ -457,6 +558,17 @@ function A.init()
         for i = 2, #spec do
             if not t:get_method(spec[i]) then return false, L.f("找不到方法 %s.%s", spec[1], spec[i]) end
         end
+    end
+    for key, spec in pairs({
+        child = { "via.Transform", "get_Child" }, next = { "via.Transform", "get_Next" },
+        object = { "via.Transform", "get_GameObject" }, name = { "via.GameObject", "get_Name" },
+        component = { "via.GameObject", "getComponent(System.Type)" },
+        position = { "via.motion.Motion", "getCalculatedLocalPosition(System.Int32)" },
+    }) do
+        local t = sdk.find_type_definition(spec[1])
+        if not t then return false, L.f("找不到类型 %s", spec[1]) end
+        M[key] = t:get_method(spec[2])
+        if not M[key] then return false, L.f("找不到方法 %s.%s", spec[1], spec[2]) end
     end
     T_MOTION = sdk.typeof("via.motion.Motion")
     T_MESH = sdk.typeof("via.render.Mesh")
