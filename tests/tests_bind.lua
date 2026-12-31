@@ -119,6 +119,22 @@ frame()
 check(not find("页面出错") and find("用它替换整套绑定") and find("ch03_012_0014.json"), "old part bindings are listed with their actions")
 st.presets.legacy = {}
 check(find("导出为 mod"), "the binding card offers 导出为 mod")
+-- user bindings of other mods: whose they are, and the button that takes one over
+do
+    local b = st.presets.binding
+    local chain = b.chain
+    b.chain = { { path = "auto/ModB", exists = true, hit = true, auto = "groups", preset = "ModB" },
+        { path = "user/m/r.json", exists = true, owner = "ModA", note = "是另一个 mod 的保存" },
+        { path = "user/m/r@x.json", exists = true, outdated = true, note = "没有记录属于哪个 mod，已改用 mod 自带的绑定" },
+        { path = "mods/m/r.json", exists = false } }
+    frame()
+    check(not find("页面出错") and find("自动识别（键组）：ModB") and find("ModA 的保存"), "the lookup list names the identified preset and the owners")
+    local n = 0
+    for _, d in ipairs(DRAWS) do if d.s == "用到当前模型" then n = n + 1 end end
+    check(n == 2, "bindings that do not apply can be taken over")
+    SNAPS[#SNAPS + 1] = { name = "总体绑定", cmds = CMDS }
+    b.chain = chain
+end
 KEYS[0x2E] = true; frame(); KEYS[0x2E] = false; frame()
 
 -- 大集会所的 NPC 躯干也有形态键，通道更多时仍使用玩家套装的绑定。
