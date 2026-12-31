@@ -518,8 +518,11 @@ local function groups_sig(groups)
 end
 
 -- ---------------------------------------------------------------- values
+-- owner: the preset being edited (set by API.lua); clean: nothing was unsaved
+local STATE = {}
+function S.owner() end
 local function snapshot()
-    local s = {}
+    local s = { [STATE] = { owner = S.owner(), clean = not S.is_dirty() } }
     for _, k in ipairs(K.keys) do
         local o = {}
         for p, v in pairs(k.overrides) do o[p] = v end
@@ -561,17 +564,19 @@ function S.end_gesture() K.last_push = nil end
 function S.undo()
     if #K.undo == 0 then return false end
     K.redo[#K.redo + 1] = snapshot()
-    restore(table.remove(K.undo))
+    local s = table.remove(K.undo)
+    restore(s)
     K.last_push = nil
-    return true
+    return true, s[STATE]
 end
 
 function S.redo()
     if #K.redo == 0 then return false end
     K.undo[#K.undo + 1] = snapshot()
-    restore(table.remove(K.redo))
+    local s = table.remove(K.redo)
+    restore(s)
     K.last_push = nil
-    return true
+    return true, s[STATE]
 end
 
 function S.can_undo() return #K.undo > 0 end
@@ -733,6 +738,53 @@ function S.export_values()
       end
     end
     return values, overrides
+end
+
+-- `preset` with the keys on the mesh updated to their current values: keys the mesh lacks and parts
+-- not worn keep what the preset says, and a key it does not name is added only when it differs from
+-- the default. keep_groups: {[group name] = true}, groups whose option in effect is not the
+-- player's; they keep the option the preset stores.
+function S.export_onto(preset, keep_groups)
+    local values, overrides = U.copy(preset.values or {}), U.copy(preset.overrides or {})
+    local function spelled(t, name)
+        if t[name] ~= nil or name:sub(1, 1) == "#" then return name end
+        local label = NameHash.label(NameHash.hash(name))
+        return t[label] ~= nil and label or name
+    end
+    local function near(a, b) return abs((a or 0) - (b or 0)) <= 1e-6 end
+    for _, k in ipairs(K.keys) do
+        local named = lookup(values, k.name) ~= nil
+        local own = not near(k.value, k.default)
+        for _, p in ipairs(k.parts) do
+            named = named or lookup(overrides[p], k.name) ~= nil
+            local v, d = k.overrides[p], k.preset_overrides[p]
+            own = own or (v == nil) ~= (d == nil) or not near(v, d)
+        end
+        if named or own then
+            values[spelled(values, k.name)] = k.value
+            for _, p in ipairs(k.parts) do
+                local v, t = k.overrides[p], overrides[p]
+                if v ~= nil then
+                    t = t or {}
+                    overrides[p] = t
+                    t[spelled(t, k.name)] = v
+                elseif t then
+                    t[spelled(t, k.name)] = nil
+                    if next(t) == nil then overrides[p] = nil end
+                end
+            end
+        end
+    end
+    local groups = S.export_groups()
+    for _, g in ipairs(groups or {}) do
+        if keep_groups[g.name] then
+            local saved = S.resolve_option(preset.key_groups or {}, g.name, 0)
+            local option = saved and saved.options[saved.value]
+            local _, i = S.resolve_option({ g }, g.name, option and option.name or 0)
+            g.value = math.type(i) == "integer" and i or 0
+        end
+    end
+    return values, overrides, groups
 end
 
 -- unsaved = differs from the last save, or (never saved) from what the presets give

@@ -624,6 +624,7 @@ end
 -- list entries: { id, name, source, folder (model or nil = general), path, target_part,
 --                 channel_hash, values, overrides }; user before mods, general before folders
 P.sculpt_list = {}
+P.names_rev = P.sculpt_list   -- another table whenever the presets may name other keys
 
 -- P.sculpt_errors: { path, id, msg } of the files left out of the list because they are invalid
 function P.load_sculpt()
@@ -663,7 +664,7 @@ function P.load_sculpt()
             end
         end
     end
-    P.sculpt_list, P.sculpt_errors = list, errors
+    P.sculpt_list, P.sculpt_errors, P.names_rev = list, errors, list
     return list
 end
 
@@ -706,6 +707,23 @@ function P.save_sculpt(name, folder, payload)
     if not U.save_json(path or sculpt_file("user", folder, id), payload) then return false, "E_IO", "write failed" end
     P.load_sculpt()
     return true, nil, nil, { id = id, folder = folder }
+end
+
+-- Write new values into preset `e` (a list entry) without reading the other files again. A mod's
+-- preset gets a user copy of the same file id, which hides it. Returns the new entry, or nil.
+function P.update_sculpt(e, values, overrides, key_groups)
+    local path = e.source == "user" and e.path or sculpt_file("user", e.folder, e.id)
+    local data = { schema = P.SCULPT_SCHEMA, name = e.name, values = values, overrides = overrides, key_groups = key_groups,
+                   target = (e.target_part or e.channel_hash) and { part = e.target_part, channel_hash = e.channel_hash } or nil }
+    if not P.validate_sculpt(data) or not U.save_json(path, data) then return nil end
+    local new = { id = e.id, name = e.name, source = "user", folder = e.folder, path = path, target_part = e.target_part,
+                  channel_hash = e.channel_hash, values = values, overrides = overrides, key_groups = normal_key_groups(key_groups) }
+    local list = { new }   -- user entries come first
+    for _, x in ipairs(P.sculpt_list) do
+        if not (x.source == "user" and x.id == e.id and x.folder == e.folder) then list[#list + 1] = x end
+    end
+    P.sculpt_list = list
+    return new
 end
 
 function P.tombstone_sculpt(folder, id)

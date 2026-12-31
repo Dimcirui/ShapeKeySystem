@@ -89,16 +89,27 @@ local function toolbar(ctx, x, y, w)
     if c2 then save_as("另存为") end
     bx = bx + b2 + 6
     if own and not sc.dirty then
-        local c3, b3 = W.button("删除", bx, cy + 8, nil, 28, { kind = "danger" })
+        local c3, b3 = W.button(preset.over_mod and "恢复 mod 版本" or "删除", bx, cy + 8, nil, 28, { kind = "danger" })
+        if preset.over_mod then W.tooltip("删除自己的修改，恢复 mod 自带的捏脸配置", bx, cy + 8, b3, 28) end
         if c3 then call("request_delete", { kind = "sculpt", name = preset.name, folder = preset.folder }) end
         bx = bx + b3 + 6
     end
+    -- edits go to the current config when the panel closes or another config is picked; the toggle
+    -- gets a row of its own when the buttons leave no room
+    local auto = st.settings.sculpt_autosave
+    local atw = D.measure(W.body(), "自动保存") + 38
+    local ax = x + w - atw - 10
+    if bx > ax then cy = cy + 52; W.panel_box(x, cy, w, 44) end
+    local cha, va = W.toggle("自动保存", ax, cy + 8, auto)
+    if cha then call("set_setting", { key = "sculpt_autosave", value = va }) end
+    W.tooltip(auto and not preset and "先选择或保存一份捏脸配置，之后的修改才会自动保存"
+        or "关闭面板或换其他配置时，把修改存到当前捏脸配置。mod 自带的配置存成自己的一份，原文件不变", ax, cy + 8, atw, 28)
     cy = cy + 52
     cy = cy + W.text_form(s, "name_form", "sculpt_name", x, cy, w)
     local pd = st.presets.pending_delete
     if pd and pd.kind == "sculpt" then
         D.rrect(x, cy, w, 36, 3, C.ink); D.outline(x, cy, w, 36, 3, 1, C.warn)
-        D.text_mid(L.f("删除捏脸配置「%s」？", pd.name), x + 10, cy + 4, 28, C.warn, W.body(), w - 200)
+        D.text_mid(L.f(preset and preset.over_mod and preset.name == pd.name and "删除对「%s」的修改，恢复 mod 版本？" or "删除捏脸配置「%s」？", pd.name), x + 10, cy + 4, 28, C.warn, W.body(), w - 200)
         if W.button("删除", x + w - 160, cy + 4, 70, 28, { kind = "danger" }) then call("confirm_delete") end
         if W.button("取消", x + w - 82, cy + 4, 70, 28, { kind = "ghost" }) then call("cancel_delete") end
         cy = cy + 44
@@ -156,7 +167,7 @@ local function toolbar(ctx, x, y, w)
     cy = cy + (wrap and 90 or 52)
 
     if sc.dirty then
-        D.text("有未保存的修改", x + 2, cy, C.warn, W.small(), w)
+        D.text(sc.autosaves and "关闭面板或换其他配置时自动保存" or "有未保存的修改", x + 2, cy, sc.autosaves and C.muted or C.warn, W.small(), w)
         cy = cy + 22
     end
     return cy - y

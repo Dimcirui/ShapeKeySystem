@@ -89,6 +89,7 @@ local DEFAULTS = {
     ui_backend = "auto",
     window = { x = 120, y = 120, w = 920, h = 640 },
     profile = "arkit",
+    sculpt_autosave = true,
     outdated_noticed = {},   -- user bindings of earlier versions already reported as not applying
     -- M1: expression gains live here until per-part bindings exist (M2)
     expression = { master_gain = 1.0, gaze_gain = 1.0, smoothing = 0.0,
@@ -468,7 +469,7 @@ local function build_settings_state()
     for _, k in ipairs({ "hotkey", "hotkey_combo", "hotkey_mod", "ui_scale", "language", "scene_search_always", "periodic_scan_sec",
                          "write_epsilon", "clamp", "blink_correction", "contact_correction", "cutscene_drive", "sculpt_max", "face_style", "ui_backend",
                          "translate_keys", "expression_enabled", "expression_shape_enabled", "expression_bone_enabled", "expression_interval", "actor_expression_interval", "hold_face_bones", "font_scale", "block_input",
-                         "npc_distance", "npc_offscreen_pause", "npc_auto_expression", "performance_mode" }) do st[k] = cfg[k] end
+                         "sculpt_autosave", "npc_distance", "npc_offscreen_pause", "npc_auto_expression", "performance_mode" }) do st[k] = cfg[k] end
     -- 性能模式下实际生效的值（与用户设置不同的项）
     local effective = {}
     for _, k in ipairs({ "periodic_scan_sec", "scene_search_always", "write_epsilon", "actor_expression_interval" }) do
@@ -676,7 +677,11 @@ local function sculpt_entry_state(e)
         for j, o in ipairs(g.options) do options[j] = o.name; count(o.values) end
         groups[i] = { name = g.name, options = options }
     end
-    return { id = e.id, name = e.name, source = e.source, folder = e.folder, target_part = e.target_part,
+    local over_mod = false
+    for _, x in ipairs(e.source == "user" and Presets.sculpt_list or {}) do
+        if x.source == "mods" and x.name == e.name and x.folder == e.folder then over_mod = true; break end
+    end
+    return { id = e.id, name = e.name, source = e.source, folder = e.folder, target_part = e.target_part, over_mod = over_mod,
         key_groups = groups, hits = hits }
 end
 
@@ -846,6 +851,7 @@ local function build_sculpt_state()
     sc.key_groups, sc.max_options = kg, Sculpt.MAX_OPTIONS
     sc.edit_mode, sc.ab_preview = C.edit_mode, C.preview
     sc.dirty = Sculpt.is_dirty()
+    sc.autosaves = cfg.sculpt_autosave and C.sculpt_touched == true and C.sculpt_preset ~= nil
     sc.can_undo, sc.can_redo = Sculpt.can_undo(), Sculpt.can_redo()
     sc.preset = C.sculpt_preset and sculpt_entry_state(C.sculpt_preset) or nil
     bump("sculpt")
@@ -1155,6 +1161,49 @@ end
 
 local link_base_keys   -- defined with the expression writer below
 
+-- ---- autosave: edits made in the open panel are written once, when another preset, outfit or
+-- character takes over and when the panel closes. A preset is needed to save into; without one the
+-- player names it first. Scans, key group picks by other plugins and calls made while the panel is
+-- closed never start a save.
+function C.flush_sculpt()
+    local e = C.sculpt_preset
+    if not (C.sculpt_touched and cfg.sculpt_autosave and e) then return end
+    if not Sculpt.is_dirty() then C.sculpt_touched = false; return end
+    -- options another plugin switched are its state, not the preset's
+    local keep = {}
+    local s = selections[C.sel_actor or ""]
+    for ref in pairs(s and s.groups or {}) do
+        local g = Sculpt.resolve_option(Sculpt.K.groups, ref, 0)
+        if g then keep[g.name] = true end
+    end
+    local new = Presets.update_sculpt(e, Sculpt.export_onto(e, keep))
+    if not new then   -- the edits stay unsaved and the next occasion tries again
+        notice("error", I18n.f("自动保存失败：%s", e.name))
+        return
+    end
+    C.sculpt_preset, C.sculpt_touched = new, false
+    Sculpt.mark_saved()
+    if s and (s.sculpt == new.name or s.sculpt == new.id) then s.mark = Sculpt.edit_mark() end
+    build_presets_state(); build_sculpt_state()
+end
+
+function SKS.set_panel_open(on)
+    C.panel_open = on
+    if not on then C.flush_sculpt() end
+end
+
+local function sculpt_key(e) return e and (e.folder or "") .. "/" .. e.name or "" end
+Sculpt.owner = function() return C.sculpt_preset end
+
+-- Undo / redo across a preset change: the values belong to the preset they were made in again.
+function C.sculpt_owner_changed(owner, clean)
+    C.sculpt_preset = owner and Presets.find_sculpt(owner.id, owner.folder) or nil
+    C.sculpt_preset_manual, C.sculpt_touched = true, not clean
+    C.sculpt_key = sculpt_key(C.sculpt_preset)
+    C.remember_sculpt(C.sculpt_preset)
+    if clean then Sculpt.mark_saved() end
+end
+
 -- Applies the edited character's picks: a picked config once (sculpt first: it brings its own key
 -- groups), then every option pick by group name whenever the groups in effect are another table
 -- than at the last apply (a config loaded by hand, by a pick or by the binding; rebuilds of
@@ -1181,7 +1230,11 @@ local function apply_selection(parts_changed)
         s.sculpt_pending = false
         loaded = selected_preset(s)
         if loaded then
+            C.flush_sculpt()
+            loaded = selected_preset(s) or loaded   -- it may just have been written
+            was_dirty = Sculpt.is_dirty()
             Sculpt.apply_preset(loaded)
+            C.sculpt_touched, C.sculpt_key = false, sculpt_key(loaded)
             C.sculpt_preset, C.sculpt_preset_manual = loaded, true
             info.sculpt = loaded.name
         else
@@ -1252,9 +1305,11 @@ local function rebuild_sculpt()
             owned[t.mesh] = o
         end
     end
+    local actor, ids_sig = edited_actor(), C.parts_key(C.parts)
+    local parts_changed = ids_sig ~= C.sculpt_parts_sig
+    if actor ~= C.sel_actor or parts_changed then C.flush_sculpt() end
     -- another character became the edited one: the sculpt edits start over from its own presets,
     -- and its pick is applied again
-    local actor = edited_actor()
     if actor ~= C.sel_actor then
         if C.sel_actor ~= nil then
             if Sculpt.is_dirty() then notice("warn", "编辑的角色已切换，之前未保存的捏脸修改已丢弃") end
@@ -1266,20 +1321,31 @@ local function rebuild_sculpt()
         if s then s.sculpt_pending, s.groups_dirty, s.groups_ref = s.sculpt ~= nil, true, nil end
     end
     local manual = C.picked_sculpt(C.actor_choice(actor, C.parts))
+    -- another preset takes over: saved edits belong to the previous one, so the values start over
+    local b = C.binding
+    local bound = b and b.data and b.data.sculpt and Presets.find_sculpt(b.data.sculpt, b.folder) or nil
+    -- a preset loaded by hand stays while the part presets belong to does; accessories may change
+    local main = Presets.primary_part(C.parts)
+    local main_sig = main and main.id .. "|" .. tostring(main.fingerprint) or ""
+    if parts_changed and main_sig ~= C.sculpt_main_sig then C.sculpt_preset_manual = false end
+    C.sculpt_parts_sig, C.sculpt_main_sig = ids_sig, main_sig
+    local coming = selected_preset(selections[actor]) or manual or bound
+    if C.sculpt_preset_manual then coming = C.sculpt_preset end
+    if cfg.sculpt_autosave and #C.parts > 0 then
+        local key = sculpt_key(coming)
+        if C.sculpt_key and C.sculpt_key ~= key then
+            C.flush_sculpt()
+            if not Sculpt.is_dirty() then Sculpt.forget_edits() end
+        end
+        C.sculpt_key = key
+    end
     Sculpt.rebuild(C.instances or C.parts, owned, function(part_id) return sculpt_presets_of(part_id, manual) end)
     if SKS.adapter.attach_display_names then SKS.adapter.attach_display_names(C.parts, Sculpt.K.keys) end
     link_base_keys()
     C.update_touch_map()
-    -- the preset shown as "current": the one loaded by hand (until the worn parts change), else
+    -- the preset shown as "current": the one loaded by hand (until the main part changes), else
     -- the one another plugin picked, else the binding's
-    local b = C.binding
-    local ids_sig = C.parts_key(C.parts)
-    local parts_changed = ids_sig ~= C.sculpt_parts_sig
-    if parts_changed then C.sculpt_parts_sig, C.sculpt_preset_manual = ids_sig, false end
-    if not C.sculpt_preset_manual then
-        C.sculpt_preset = selected_preset(selections[actor]) or manual
-            or b and b.data and b.data.sculpt and Presets.find_sculpt(b.data.sculpt, b.folder) or nil
-    end
+    C.sculpt_preset = coming
     apply_selection(parts_changed)
     local sc = state.sculpt
     local ids = {}
@@ -1414,7 +1480,7 @@ end
 -- alias tables, every profile's channels and "any" lists, sculpt preset and condition clip keys)
 -- plus the user / mod name tables. Rebuilt when one of those lists was reloaded.
 local function known_names()
-    local key = tostring(Profile.list) .. tostring(Presets.sculpt_list) .. tostring(Names.alias_sets) .. tostring(CondExpr.list) .. tostring(Labels.names)
+    local key = tostring(Profile.list) .. tostring(Presets.names_rev) .. tostring(Names.alias_sets) .. tostring(CondExpr.list) .. tostring(Labels.names)
     if C.known and C.known_key == key then return C.known end
     local list = {}
     local function add(n) if type(n) == "string" and n ~= "" and n:sub(1, 1) ~= "#" then list[#list + 1] = n end end
@@ -2389,7 +2455,7 @@ local SETTING_TYPES = {
     expression_enabled = "boolean", hold_face_bones = "boolean",
     expression_shape_enabled = "boolean", expression_bone_enabled = "boolean",
     expression_interval = { 1, 4 }, actor_expression_interval = { 1, 4 },
-    npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", npc_auto_expression = "boolean", performance_mode = "boolean",
+    sculpt_autosave = "boolean", npc_distance = { 0, 200 }, npc_offscreen_pause = "boolean", npc_auto_expression = "boolean", performance_mode = "boolean",
     font_scale = { 0.8, 1.6 }, block_input = "boolean",
     hotkey_combo = "boolean", hotkey_mod = "string",
 }
@@ -2412,6 +2478,7 @@ function cmds.set_setting(a)
     cfg[a.key] = v
     if a.key == "blink_correction" or a.key == "contact_correction" then link_base_keys(); ActorInstances.refresh_soon() end
     if a.key == "scene_search_always" or a.key == "periodic_scan_sec" or a.key == "performance_mode" then request_rescan(1) end
+    if a.key == "sculpt_autosave" then build_sculpt_state() end
     if a.key == "sculpt_max" then cfg.sculpt_max = Sculpt.set_max(v); build_sculpt_state() end
     if a.key == "hold_face_bones" and not v then FaceHold.release(); FaceHold.status = "" end
     if a.key == "translate_keys" or a.key == "language" then
@@ -2624,6 +2691,7 @@ function cmds.select_actor(a)
     if not Actors.enabled() then return false, "E_BAD_ARGS", "this game has one character" end
     if type(a.id) ~= "string" or not Actors.has(a.id) then return false, "E_NOT_FOUND", "no such character" end
     if a.id == Actors.selected then Actors.wanted = a.id; return true end
+    C.flush_sculpt()
     if Sculpt.is_dirty() or state.mapping.dirty or (C.tuning and C.tuning.dirty) then
         return false, "E_UNSAVED", "当前角色有未保存的修改，请先保存或撤销"
     end
@@ -3063,15 +3131,26 @@ function cmds.external_release(a)
     return true, nil, nil, { released = n }
 end
 
+function C.sculpt_step(step)
+    local done, back = step()
+    if not done then return false end
+    if sculpt_key(back.owner) ~= sculpt_key(C.sculpt_preset) then
+        C.sculpt_owner_changed(back.owner, back.clean)
+    elseif C.panel_open then
+        C.sculpt_touched = true
+    end
+    return true
+end
+
 function cmds.sculpt_undo()
     -- nothing to undo is not an error: report it as a no-op
-    if not Sculpt.undo() then return true, nil, nil, { done = false } end
+    if not C.sculpt_step(Sculpt.undo) then return true, nil, nil, { done = false } end
     build_sculpt_state()
     return true, nil, nil, { done = true }
 end
 
 function cmds.sculpt_redo()
-    if not Sculpt.redo() then return true, nil, nil, { done = false } end
+    if not C.sculpt_step(Sculpt.redo) then return true, nil, nil, { done = false } end
     build_sculpt_state()
     return true, nil, nil, { done = true }
 end
@@ -3109,8 +3188,12 @@ function cmds.load_sculpt(a)
     local ok, code, msg = scanned(); if not ok then return false, code, msg end
     local e = Presets.find_sculpt(a.name, a.folder or current_folder(), nil, true)
     if not e then return false, "E_NOT_FOUND", "sculpt preset not found: " .. tostring(a.name) end
+    C.flush_sculpt()
+    e = Presets.find_sculpt(a.name, a.folder or current_folder(), nil, true)   -- it may just have been written
     Sculpt.apply_preset(e)
     C.sculpt_preset, C.sculpt_preset_manual = e, true
+    C.sculpt_touched, C.sculpt_key = false, sculpt_key(e)
+    if cfg.sculpt_autosave then Sculpt.mark_saved() end
     -- another config ends a config pick; option picks are applied to this config's groups by name
     local s = selections[C.sel_actor or ""]
     drop_selection(nil, s and (s.sculpt == e.name or s.sculpt == e.id))
@@ -3136,6 +3219,7 @@ function cmds.save_sculpt(a)
     Sculpt.mark_saved()
     C.sculpt_preset = Presets.find_sculpt(a.name, folder, "user")
     C.sculpt_preset_manual = true
+    C.sculpt_touched, C.sculpt_key = false, sculpt_key(C.sculpt_preset)
     C.remember_sculpt(C.sculpt_preset)
     -- saved over the picked config: the pick stays and counts as unedited again; saved under
     -- another name: the config pick ends, option picks stay
@@ -3396,6 +3480,8 @@ function cmds.confirm_delete()
         ok = Presets.tombstone_sculpt(d.folder, d.base)
         if C.sculpt_preset and C.sculpt_preset.id == d.base and C.sculpt_preset.folder == d.folder then
             C.sculpt_preset, C.sculpt_preset_manual = nil, false
+            -- the mod's version or the defaults take over instead of the deleted values
+            if cfg.sculpt_autosave then C.sculpt_touched = false; Sculpt.forget_edits(); request_rescan(1) end
         end
     elseif d.kind == "conditions" then
         ok = U.save_json(d.path, { deleted = true })
@@ -3437,10 +3523,22 @@ function cmds.import_preset(a)
     return true, nil, nil, res
 end
 
+-- the player's edits of the sculpt values and key groups
+local SCULPT_EDITS = {}
+for _, name in ipairs({ "set_sculpt_key", "set_sculpt_override", "reset_sculpt_all", "zero_sculpt_all", "reset_sculpt_key",
+    "key_group_new", "key_group_rename", "key_group_delete", "key_group_set", "key_group_option_add",
+    "key_group_option_rename", "key_group_option_delete", "key_group_assign", "key_group_unassign", "key_group_set_key" }) do
+    SCULPT_EDITS[name] = true
+end
+
 function SKS.call(cmd, args)
     local f = cmds[cmd]
     if not f then return false, "E_BAD_ARGS", "unknown command: " .. tostring(cmd) end
     local ok, r1, r2, r3, r4 = pcall(f, args or {})
+    if ok and r1 and C.panel_open and SCULPT_EDITS[cmd] then
+        C.sculpt_touched = true
+        state.sculpt.autosaves = cfg.sculpt_autosave and C.sculpt_preset ~= nil
+    end
     if not ok then
         log("command %s crashed: %s", cmd, tostring(r1))
         return false, "E_BAD_ARGS", tostring(r1)
@@ -3689,6 +3787,7 @@ function SKS.shutdown()
             if t.stable >= Guard.STABLE_FRAMES and Guard.mesh_ready(t.mesh) then Writer.zero_target(t) end
         end
     end
+    C.flush_sculpt()
     zero_sculpt()
     if C.save_at then save_now() end
     Mocap.flush()
