@@ -3551,6 +3551,12 @@ function SKS.init(adapter)
     if cfg.conditions ~= "" then CondExpr.select(cfg.conditions) end
     build_settings_state(); build_eyes_state(); build_presets_state(); build_procedural_state()
     C.build_cond_state()
+    -- the profile chosen last may have left with its mod: nothing to report, ARKit takes over
+    if cfg.profile ~= "arkit" and not Profile.registry[cfg.profile] then
+        log("profile %s is gone, using arkit", tostring(cfg.profile))
+        cfg.profile = "arkit"
+        save_soon()
+    end
     local ok, code, msg = apply_profile(cfg.profile, false)
     if not ok and cfg.profile ~= "arkit" then
         notice("warn", I18n.f("表情配置加载失败，改用 ARKit：%s", I18n.tr(tostring(msg))))
