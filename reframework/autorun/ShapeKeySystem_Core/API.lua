@@ -15,6 +15,7 @@ local Guard   = require("ShapeKeySystem_Core.Guard")
 local Trail   = require("ShapeKeySystem_Core.Trail")
 local Presets = require("ShapeKeySystem_Core.Presets")
 local Sculpt  = require("ShapeKeySystem_Core.Sculpt")
+local Identify = require("ShapeKeySystem_Core.Identify")
 local Blink   = require("ShapeKeySystem_Core.Blink")
 local Ext     = require("ShapeKeySystem_Core.External")
 local Cnd     = require("ShapeKeySystem_Core.Conditions")
@@ -88,6 +89,7 @@ local DEFAULTS = {
     ui_backend = "auto",
     window = { x = 120, y = 120, w = 920, h = 640 },
     profile = "arkit",
+    outdated_noticed = {},   -- user bindings of earlier versions already reported as not applying
     -- M1: expression gains live here until per-part bindings exist (M2)
     expression = { master_gain = 1.0, gaze_gain = 1.0, smoothing = 0.0,
                    region_gains = { brow = 1.0, eye = 1.0, nose_cheek = 1.0, mouth = 1.0 },
@@ -853,7 +855,43 @@ end
 -- The binding in effect: the primary model's (Presets.primary_part), else default.json. Its profile
 -- replaces cfg.profile while it is in effect. C.part_bindings keeps every worn part's own model
 -- lookup; parts of other models only lend their mods sculpt preset as defaults (sculpt_presets_of).
+-- key groups another plugin asked for that the config in effect lacks: wanted[actor][group] =
+-- {option, scan}. The plugin asks again after every scan, so an entry not repeated is dropped.
+C.wanted, C.scans = {}, 0
+
+-- {[group name] = option}: the groups the character's picks need, met or not
+function C.wanted_groups(actor)
+    local out = {}
+    local s = C.selection_of(actor)
+    for ref, option in pairs(s and s.groups or {}) do
+        if type(ref) == "string" then out[ref] = option end
+    end
+    for group, w in pairs(C.wanted[actor] or {}) do
+        if C.scans - w.scan > 1 then C.wanted[actor][group] = nil else out[group] = w.option end
+    end
+    return out
+end
+
+-- the player (or a plugin's select_sculpt) chose the config or profile for these parts by hand
+function C.hand_picked(parts)
+    local actor = Actors.enabled() and Actors.selected or ""
+    local s = C.selection_of(actor)
+    if s and s.sculpt then return true end
+    local choice = C.actor_choice(actor, parts)
+    if choice and (choice.sculpt or choice.profile) then return true end
+    local man = C.profile_manual
+    if man and man.outfit == C.outfit_key(parts) then return true end
+    return C.sculpt_preset_manual and C.sel_actor == actor and C.sculpt_parts_sig == C.parts_key(parts)
+end
+
+function C.parts_key(parts)
+    local ids = {}
+    for i, p in ipairs(parts) do ids[i] = p.id .. ":" .. tostring(p.fingerprint) end
+    return table.concat(ids, "|")
+end
+
 local function resolve_bindings(parts)
+    C.scans = C.scans + 1
     C.part_bindings = {}
     for _, p in ipairs(parts) do
         local r = C.part_bindings[p.id]
@@ -872,7 +910,35 @@ local function resolve_bindings(parts)
     end
     local primary = Presets.primary_part(parts)
     local r = primary and C.part_bindings[primary.id]
-    C.binding = r and r.hit and r or nil
+    C.found_binding = r and r.hit and r or nil
+    local actor, outfit = Actors.enabled() and Actors.selected or "", C.outfit_key(parts)
+    local groups = C.wanted_groups(actor)
+    -- a preset the groups led to stays while the parts do, also when the player then switches a group
+    local kept = C.auto_groups
+    if kept and kept.actor == actor and kept.outfit == outfit then
+        for name, option in pairs(kept.groups) do if groups[name] == nil then groups[name] = option end end
+    end
+    local auto = not C.hand_picked(parts) and Identify.binding(r, parts, groups) or nil
+    if auto and auto.reason == "groups" then C.auto_groups = { actor = actor, outfit = outfit, groups = groups } end
+    if auto then
+        C.part_bindings[primary.id] = auto
+        local key = auto.hit .. "|" .. outfit
+        if C.auto_noticed ~= key then
+            C.auto_noticed = key
+            log("binding %s identified by %s", auto.hit, auto.reason)
+            notice("info", I18n.f(auto.reason == "groups" and "按其他插件调用的键组换到捏脸配置：%s"
+                or "按形态键识别到捏脸配置：%s", auto.preset.name))
+        end
+    end
+    C.binding = auto or C.found_binding
+    -- a user file that no longer applies because it names no mod: said once per file, ever
+    for _, e in ipairs(r and r.chain or {}) do
+        if e.outdated and not cfg.outdated_noticed[e.path] then
+            cfg.outdated_noticed[e.path] = true
+            save_soon()
+            notice("warn", I18n.f("%s：%s", e.path, I18n.tr(e.note)))
+        end
+    end
     C.legacy_bindings = Presets.legacy_bindings(parts)
     for _, e in ipairs(C.legacy_bindings) do
         local key = "legacy|" .. e.path
@@ -1026,6 +1092,7 @@ end
 --   sculpt_pending, groups_dirty (an option pick not applied yet), groups_ref (the K.groups the
 --   options were last applied to), config, applied, skipped (what was last reported), mark }
 local selections = {}
+function C.selection_of(actor) return selections[actor] end
 
 -- the character the sculpt layer edits ("" without characters)
 local function edited_actor()
@@ -1206,9 +1273,7 @@ local function rebuild_sculpt()
     -- the preset shown as "current": the one loaded by hand (until the worn parts change), else
     -- the one another plugin picked, else the binding's
     local b = C.binding
-    local ids_sig = {}
-    for _, p in ipairs(C.parts) do ids_sig[#ids_sig + 1] = p.id .. ":" .. tostring(p.fingerprint) end
-    ids_sig = table.concat(ids_sig, "|")
+    local ids_sig = C.parts_key(C.parts)
     local parts_changed = ids_sig ~= C.sculpt_parts_sig
     if parts_changed then C.sculpt_parts_sig, C.sculpt_preset_manual = ids_sig, false end
     if not C.sculpt_preset_manual then
@@ -3132,7 +3197,7 @@ function cmds.write_binding(a)
     elseif type(a.gains) == "table" then
         data.gains = U.copy(a.gains)
     end
-    local ok, code, msg, res = Presets.write_binding(base, data)
+    local ok, code, msg, res = Presets.write_binding(base, data, C.parts)
     if not ok then return false, code, msg end
     C.clear_actor_choice(base)
     request_rescan(1)
@@ -3169,7 +3234,7 @@ function cmds.bind_config(a)
     else
         return false, "E_BAD_ARGS", "kind"
     end
-    local ok, code, msg, res = Presets.write_binding(base, data)
+    local ok, code, msg, res = Presets.write_binding(base, data, C.parts)
     if not ok then return false, code, msg end
     if a.kind == "sculpt" or a.kind == "expression" then C.clear_actor_choice(base, a.kind) end
     request_rescan(1)
@@ -3184,7 +3249,7 @@ function cmds.save_tuning()
     local data = U.copy(b.data or {})
     data.deleted = nil
     data.gains, data.eyes = current_gains(), eyes_subset(cfg.eyes)
-    local ok, code, msg, res = Presets.write_binding(b.base, data)
+    local ok, code, msg, res = Presets.write_binding(b.base, data, C.parts)
     if not ok then return false, code, msg end
     C.tuning.dirty = false
     build_tuning_state()
@@ -3198,11 +3263,33 @@ end
 function cmds.restore_mod_binding(a)
     if type(a.part) ~= "string" then return false, "E_BAD_ARGS", "part required" end
     local base = a.part == "default" and "default" or Presets.binding_base(a.part)
-    if not Presets.user_binding_exists(base) then return false, "E_NOT_FOUND", "no user binding for " .. base end
-    if not Presets.tombstone_binding(base) then return false, "E_IO", "write failed" end
+    if base == "default" then
+        if not Presets.user_binding_exists(base) then return false, "E_NOT_FOUND", "no user binding for " .. base end
+        if not Presets.tombstone_binding(base) then return false, "E_IO", "write failed" end
+    else
+        local dropped = Presets.tombstone_own(a.part, C.parts)
+        if dropped == nil then return false, "E_IO", "write failed" end
+        if not dropped then return false, "E_NOT_FOUND", "no user binding for " .. base end
+    end
     C.clear_actor_choice(base)
     request_rescan(1)
     return true
+end
+
+-- use_binding {part, path}: a user binding of the model that does not apply (made for another mod, or
+-- by an earlier version) becomes the worn model's own; the file itself stays as it is.
+function cmds.use_binding(a)
+    if type(a.part) ~= "string" or type(a.path) ~= "string" then return false, "E_BAD_ARGS", "part / path required" end
+    local base = Presets.binding_base(a.part)
+    local data = Presets.read_user_binding(base, a.path)
+    if not data then return false, "E_NOT_FOUND", "not a user binding of " .. base .. ": " .. a.path end
+    local ok, code, msg, res = Presets.write_binding(base, data, C.parts)
+    if not ok then return false, code, msg end
+    C.clear_actor_choice(base)
+    C.profile_manual, C.sculpt_preset_manual = nil, false
+    request_rescan(1)
+    notice("info", I18n.f("已用到当前模型：%s", res.path))
+    return true, nil, nil, res
 end
 
 -- export_mod {prefix}: the setup in effect (binding, sculpt values, profile, condition and driver
@@ -3261,7 +3348,7 @@ function cmds.adopt_legacy_binding(a)
     if not data then return false, "E_NOT_FOUND", "no " .. source .. " part binding for " .. a.part end
     data = U.copy(data)
     data.global, data.part = nil, nil
-    local ok, code, msg, res = Presets.write_binding(base, data)
+    local ok, code, msg, res = Presets.write_binding(base, data, C.parts)
     if not ok then return false, code, msg end
     if source == "user" and not Presets.tombstone_binding(a.part) then return false, "E_IO", "write failed" end
     request_rescan(1)
@@ -3342,7 +3429,7 @@ local IMPORT_KINDS = { binding = "bindings", sculpt = "sculpt", profile = "profi
 function cmds.import_preset(a)
     local kind = IMPORT_KINDS[a.kind]
     if not kind or type(a.path) ~= "string" then return false, "E_BAD_ARGS", "kind / path" end
-    local ok, code, msg, res = Presets.import(kind, a.path, a.name)
+    local ok, code, msg, res = Presets.import(kind, a.path, a.name, C.parts)
     if not ok then return false, code, msg end
     if kind == "profiles" then Profile.load_all() end
     build_presets_state()
@@ -3389,6 +3476,12 @@ function SKS.init(adapter)
     for k in pairs(selections) do selections[k] = nil end
     C.sel_actor, C.actor_choices = nil, {}
     -- 后台也用同一份手选记录，切走时角色继续按当前配置写入。
+    C.wanted, C.auto_groups = {}, nil
+    ActorInstances.identify = function(actor, parts, binding)
+        local s = actor and selections[actor]
+        if s and s.sculpt then return nil end
+        return Identify.binding(binding, parts, C.wanted_groups(actor or ""))
+    end
     ActorInstances.selection = function(actor, parts, binding)
         local s = selections[actor]
         local choice = C.actor_choice(actor, parts)
@@ -3458,6 +3551,12 @@ function SKS.init(adapter)
     if cfg.conditions ~= "" then CondExpr.select(cfg.conditions) end
     build_settings_state(); build_eyes_state(); build_presets_state(); build_procedural_state()
     C.build_cond_state()
+    -- the profile chosen last may have left with its mod: nothing to report, ARKit takes over
+    if cfg.profile ~= "arkit" and not Profile.registry[cfg.profile] then
+        log("profile %s is gone, using arkit", tostring(cfg.profile))
+        cfg.profile = "arkit"
+        save_soon()
+    end
     local ok, code, msg = apply_profile(cfg.profile, false)
     if not ok and cfg.profile ~= "arkit" then
         notice("warn", I18n.f("表情配置加载失败，改用 ARKit：%s", I18n.tr(tostring(msg))))
@@ -4046,6 +4145,18 @@ function PUB.select_group_option(owner, group, option, opts)
     local s = selections[actor]
     if live_actor(actor) then
         local g, c2, m2 = Sculpt.resolve_option(Sculpt.K.groups, group, option)
+        if type(group) == "string" and not Sculpt.resolve_option(Sculpt.K.groups, group, 0) then
+            local want = C.wanted[actor] or {}
+            C.wanted[actor] = want
+            want[group] = { option = option, scan = C.scans }
+            -- another config has the group: the next scan switches to it
+            if not C.hand_picked(C.parts) then
+                local found = Identify.binding(C.found_binding, C.parts, C.wanted_groups(actor))
+                if found and not (C.binding and C.binding.hit == found.hit) then request_rescan(1) end
+            end
+        elseif C.wanted[actor] then
+            C.wanted[actor][group] = nil
+        end
         if not g then return false, c2, m2 end
         -- kept by name, so it follows into other configs; other spellings of the group go
         for ref in pairs(s and s.groups or {}) do

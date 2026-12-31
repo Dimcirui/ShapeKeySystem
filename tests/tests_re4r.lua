@@ -257,6 +257,129 @@ check(hit, "her sculpt values reach the mesh")
 assert(SKS.call("sculpt_undo",{}))
 m.getMesh=leon_resource; A.cache_end(); SKS.call("rescan"); tick_n(120)
 check(al.selected=="leon" and al.list[1].id=="leon", "back to the Leon player")
+-- several mods in Leon's slot: each keeps its own saved binding, and an unknown one is identified
+-- by the key groups AVM asks for and by its shape keys
+do
+    local U,Sculpt,Profile=require("ShapeKeySystem_Core.Util"),require("ShapeKeySystem_Core.Sculpt"),require("ShapeKeySystem_Core.Profile")
+    local st=SKS.state
+    local old,old_count,old_length=CHANNELS,count,length
+    local avm={}   -- group -> option AVM keeps asking for, repeated after every scan like its link does
+    local function ask() for g,o in pairs(avm) do api.select_group_option("ArmorVariantManager",g,o,{actor="leon"}) end end
+    local listener=api.on("scan",ask)
+    local function list(prefix,n,extra)
+        local t={}
+        for i=1,n do t[i]=prefix..i end
+        for _,name in ipairs(extra or {}) do t[#t+1]=name end
+        return t
+    end
+    local function sculpt(source,name,keys,groups)
+        local values={}
+        for _,k in ipairs(keys) do values[k]=.25 end
+        json.dump_file("ShapeKeySystem/"..source.."/leon/sculpt/"..name..".json",
+            {schema="sks.sculpt/1",name=name,values=values,key_groups=groups})
+    end
+    local function mod_binding(data) json.dump_file("ShapeKeySystem/mods/leon/leon.json",data or {deleted=true}) end
+    local function joined(...) local t={}; for _,l in ipairs({...}) do for _,n in ipairs(l) do t[#t+1]=n end end; return t end
+    local function wear(names)
+        names=joined({native},names)
+        CHANNELS=names; count,length=#names,#names
+        A.cache_end(); Presets.forget_files(); SKS.call("sculpt_scan"); SKS.call("rescan"); tick_n(120)
+    end
+    local arkit={"SK__arkit.eyeBlinkLeft","SK__arkit.eyeBlinkRight","SK__arkit.jawOpen"}
+    -- B shares the body keys with A, as mods on one base body do
+    local body=list("Body_",80)
+    local A_keys,B_keys,C_keys=list("OnlyA_",10,body),list("OnlyB_",10,body),list("OnlyC_",40)
+    local A_mesh,B_mesh,C_mesh=joined(A_keys,arkit),joined(B_keys,arkit),joined(C_keys,arkit)
+    local function group(name,option,key) return {name=name,value=0,options={{name=option,values={[key]=1}}}} end
+    sculpt("mods","ModA",A_keys,{group("ShoesA","off","OnlyA_1")})
+    sculpt("mods","ModB",B_keys,{group("LegB","show","OnlyB_1"),group("Shared","on","OnlyB_2")})
+    sculpt("mods","ModC",C_keys,{group("Shared","on","OnlyC_1")})
+    json.dump_file("ShapeKeySystem/mods/names/swap.json",{schema="sks.names/1",names=joined(A_mesh,B_keys,C_keys)})
+    json.dump_file("ShapeKeySystem/mods/profiles/swap_b.json",{schema="sks.profile/1",name="SwapB",channels={
+        {name="OnlyB_3",s="blink.L"},{name="OnlyB_4",s="blink.R"},{name="OnlyB_5",s="jawOpen"},{name="OnlyB_6",s="jawOpen"}}})
+    SKS.call("profile_scan"); Profile.load_all()
+    json.dump_file("ShapeKeySystem/user/leon/leon.json",{deleted=true})
+    local function now() local b=st.presets.binding; return b and b.sculpt, b and b.hit end
+    local function binding_a() mod_binding({schema="sks.binding/1",profile="arkit",sculpt="ModA"}) end
+    local function binding_b() mod_binding({schema="sks.binding/1",profile="swap_b",sculpt="ModB"}) end
+
+    binding_a(); wear(A_mesh)
+    check(now()=="ModA","mod A: its own binding")
+    check(SKS.call("save_sculpt",{name="My A"}) and SKS.call("bind_config",{kind="sculpt",name="My A"}),"a tuned A is saved")
+    tick_n(120)
+    check(now()=="My A" and select(2,now())=="user/leon/leon.json","the saved binding of A is in effect")
+    binding_b(); wear(B_mesh)
+    check(now()=="ModB" and st.expression.profile.id=="swap_b","another mod in the slot uses its own binding and profile, not the one saved for A")
+    check(SKS.call("save_sculpt",{name="My B"}) and SKS.call("bind_config",{kind="sculpt",name="My B"}),"a tuned B is saved")
+    tick_n(120)
+    check(now()=="My B" and select(2,now())=="user/leon/leon@ModB.json","B gets a file of its own")
+    check(json.load_file("ShapeKeySystem/user/leon/leon.json").sculpt=="My A","saving B leaves the binding of A alone")
+    binding_a(); wear(A_mesh)
+    check(now()=="My A","back to A: its saved binding again")
+    wear(joined(A_mesh,{"NewInUpdate"}))
+    check(now()=="My A","an update of A that adds shape keys keeps the saved binding")
+    binding_b(); wear(B_mesh)
+    check(now()=="My B","back to B: its saved binding")
+    local owners={}
+    for _,c in ipairs(st.presets.binding.chain) do if c.owner then owners[c.owner]=c.hit end end
+    check(owners.ModB==true and owners.ModA==false,"the lookup list names the mod each saved binding is for")
+    Presets.load_sculpt(); wear(B_mesh)
+    check(now()=="My B","saved bindings are found again from disk")
+    check(SKS.call("restore_mod_binding",{part="cha000_10"}),"restore the mod's binding"); tick_n(120)
+    check(now()=="ModB" and json.load_file("ShapeKeySystem/user/leon/leon.json").sculpt=="My A","restoring B's own binding keeps A's")
+
+    -- a binding saved by an earlier version names no mod
+    json.dump_file("ShapeKeySystem/user/leon/leon.json",{schema="sks.binding/1",profile="arkit",sculpt="ModC"})
+    wear(B_mesh)
+    local outdated
+    for _,c in ipairs(st.presets.binding.chain) do if c.outdated then outdated=c.path end end
+    check(now()=="ModB" and outdated=="user/leon/leon.json","a binding that names no mod gives way to the worn mod's own")
+    check(SKS.call("use_binding",{part="cha000_10",path=outdated}),"it can be taken over by hand"); tick_n(120)
+    check(now()=="ModC" and json.load_file("ShapeKeySystem/user/leon/leon.json").made_for==nil,"taken over; the old file is unchanged")
+    SKS.call("restore_mod_binding",{part="cha000_10"}); tick_n(120)
+    json.dump_file("ShapeKeySystem/user/leon/leon.json",{schema="sks.binding/1",profile="swap_b",sculpt="ModB",gains={master_gain=.5}})
+    wear(B_mesh)
+    check(select(2,now())=="user/leon/leon.json","an old binding naming the mod's own sculpt preset stays in effect")
+    json.dump_file("ShapeKeySystem/user/leon/leon.json",{deleted=true})
+
+    -- key groups: the leftover binding of A is all there is, AVM asks for a group only B has
+    binding_a(); wear(B_mesh)
+    check(now()=="ModA","without a request the binding on disk applies")
+    avm={LegB=0,Shared="on"}; ask(); tick_n(200)
+    check(now()=="ModB" and st.presets.binding.source=="auto" and st.expression.profile.id=="swap_b",
+        "the groups AVM asks for and the mesh lead to B's preset, with the profile that fits")
+    local groups={}
+    for _,g in ipairs(api.key_groups({actor="leon"})) do groups[g.name]=g.value end
+    check(groups.Shared==1 and groups.LegB==0,"AVM's options are applied to it")
+    local scans=st.scene.rev; tick_n(300)
+    check(now()=="ModB" and st.scene.rev-scans<=3,"it settles instead of rescanning again and again")
+    local n_groups=json.load_file("ShapeKeySystem/user/leon/leon.json").deleted
+    check(n_groups==true,"identifying writes no binding")
+    SKS.call("key_group_set",{group="Shared",option=0}); SKS.call("rescan"); tick_n(120)
+    check(now()=="ModB","switching a group by hand does not undo it")
+    -- the request of a mod no longer worn must not pull its preset in
+    binding_b(); avm={ShoesA="off"}; wear(C_mesh); tick_n(200)
+    check(now()~="ModA","a request left over from another mod is ignored when the mesh does not fit")
+    -- a choice made by hand stands
+    avm={}; binding_a(); wear(A_mesh)
+    check(SKS.call("load_sculpt",{name="ModA"}),"the player loads a preset")
+    avm={LegB="show"}; ask(); tick_n(200)
+    check(st.sculpt.preset.name=="ModA","a preset loaded by hand is not replaced")
+
+    -- no binding at all: the shape keys decide, unless two presets fit equally well
+    avm={}; api.clear_selection("ArmorVariantManager"); mod_binding(); wear(C_mesh)
+    check(now()=="ModC" and st.expression.profile.id=="arkit","no binding: identified by its shape keys")
+    sculpt("mods","ModC2",C_keys); wear(joined(C_mesh,{"C_v2"}))
+    check(now()==nil,"two presets that fit equally well: neither is chosen")
+
+    api.off(listener)
+    for _,n in ipairs({"ModA","ModB","ModC","ModC2"}) do json.dump_file("ShapeKeySystem/mods/leon/sculpt/"..n..".json",{deleted=true}) end
+    for _,n in ipairs({"My A","My B"}) do json.dump_file("ShapeKeySystem/user/leon/sculpt/"..U.file_id(n)..".json",{deleted=true}) end
+    json.dump_file("ShapeKeySystem/mods/profiles/swap_b.json",{deleted=true})
+    Profile.load_all()
+    CHANNELS,count,length=old,old_count,old_length
+    A.cache_end(); SKS.call("sculpt_scan"); SKS.call("set_profile",{id="arkit"}); SKS.call("rescan"); tick_n(120)
+end
 -- model viewer figure: controller -> mesh-less ..._Body (Motion) -> Body / Head / Hair / prop
 local fig_root=node("FigureModel_Figure00_010")
 local fig_body=node("Figure00_010_Body")

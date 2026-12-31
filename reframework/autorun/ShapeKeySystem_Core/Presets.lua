@@ -9,9 +9,14 @@
 -- A character has one binding: the one of its primary model (P.primary_part; the body's model when
 -- parts of several models are worn). Lookup for model M with representative R (Wilds: the slot-2
 -- part, ch03_012_0012): 1. R's file, 2. default.json; each step tries user/ then mods/.
+-- Several mods may use the same model, so user/ keeps one binding per mod: R.json, then R@<id>.json.
+-- "made_for" = {mod = sculpt preset the mod's own binding names, parts = {part = {channel names}}}
+-- tells whose it is; only the file made for the worn model applies (P.match_own). A user file without
+-- it (earlier versions, written by hand) gives way to a valid mods binding unless it plainly belongs
+-- to the same mod.
 -- A mods binding may carry "fingerprints": {part: hash}; when a worn mesh's channel fingerprint
 -- differs, the file is stale (left by a mod whose mesh was later overwritten by another mod) and
--- is skipped. user/ files are never skipped for that. "global" is ignored.
+-- is skipped. "global" is ignored.
 -- A binding's sculpt name is looked up in its own model folder first, then among the general ones.
 -- REFramework Lua cannot delete files reliably, so "deleting" a user file writes a tombstone
 -- { "deleted": true }; tombstoned files are treated as missing.
@@ -29,14 +34,15 @@ P.SCULPT_SCHEMA = "sks.sculpt/1"
 -- CACHE_SEC 秒后的扫描就能看到。调用方拿到的是副本。
 P.CACHE_SEC = 10
 local json_cache, cache_until, in_batch = nil, 0, false
+local own_memo = {}   -- P.match_own results of the scan in progress; any write clears it
 
 function P.begin_batch()
     local now = os.clock()
     if not json_cache or now >= cache_until then json_cache, cache_until = {}, now + P.CACHE_SEC end
-    in_batch = true
+    in_batch, own_memo = true, {}
 end
 function P.end_batch() in_batch = false end
-function P.forget_files() json_cache = nil end
+function P.forget_files() json_cache, own_memo = nil, {} end
 
 local function live_json(path)
     local cache = in_batch and json_cache or nil
@@ -69,12 +75,13 @@ function P.folder_of(part)
 end
 
 -- relative file path and the short form shown in the UI
-local function binding_file(source, part_or_default)
+-- stem: another file of the same model (R@<id>)
+local function binding_file(source, part_or_default, stem)
     if part_or_default == "default" then
         return U.path(source, "default.json"), source .. "/default.json"
     end
     local folder = P.folder_of(part_or_default)
-    local base = U.safe_id(part_or_default)
+    local base = stem or U.safe_id(part_or_default)
     return U.path(source, folder, base .. ".json"), source .. "/" .. folder .. "/" .. base .. ".json"
 end
 
@@ -116,6 +123,14 @@ function P.validate_binding(d)
         local ok, msg = check_values(g.region_gains, "gains.region_gains"); if not ok then return false, msg end
         ok, msg = check_values(g.bone_gains, "gains.bone_gains"); if not ok then return false, msg end
         ok, msg = check_values(g.channel_gains, "gains.channel_gains"); if not ok then return false, msg end
+    end
+    local mf = d.made_for
+    if mf ~= nil then
+        if type(mf) ~= "table" or (mf.mod ~= nil and type(mf.mod) ~= "string")
+            or (mf.parts ~= nil and type(mf.parts) ~= "table") then return false, "made_for must be an object" end
+        for k, names in pairs(mf.parts or {}) do
+            if type(k) ~= "string" or type(names) ~= "table" then return false, "made_for.parts must map part IDs to names" end
+        end
     end
     local e = d.eyes
     if e ~= nil then
@@ -209,13 +224,140 @@ function P.binding_base(part)
     return P.representative_of(part) or part
 end
 
--- Returns { part, chain = {{path, exists, hit, level, error?}}, hit = shown path?, source?, data?,
---           base? (representative part ID, or "default"), level?, folder? }
+-- ---- whose a user binding is
+P.SAME_MOD = 0.5      -- overlap of the channel names that still counts as the same mod's model
+P.SAME_MODEL = 0.8    -- the same when no mod binding names a sculpt preset
+P.IDENTICAL = 0.98    -- the same when only one of the two is known to come with a mod
+
+-- extra user bindings, by base: { [base] = { {path, shown, data, sets}, ... } }; read with the
+-- sculpt presets and kept up to date by the writers below
+P.own_files = {}
+
+local function name_sets(made_for)
+    local out = {}
+    for part, names in pairs(made_for and made_for.parts or {}) do
+        local set, n = {}, 0
+        for _, name in ipairs(names) do
+            if not set[name] then set[name] = true; n = n + 1 end
+        end
+        out[part] = { set = set, n = n }
+    end
+    return out
+end
+
+local function own_entry(path, shown, data)
+    return { path = path, shown = shown, data = data, sets = name_sets(data.made_for) }
+end
+
+-- common / all channel names over the parts both sides have; nil without such a part
+local function overlap(sets, worn)
+    local inter, union = 0, 0
+    for _, p in ipairs(worn) do
+        local s = sets[p.id]
+        if s and p.names then
+            local seen = {}
+            for _, name in ipairs(p.names) do
+                if name ~= "" and not seen[name] then
+                    seen[name], union = true, union + 1
+                    if s.set[name] then inter = inter + 1 end
+                end
+            end
+            local common = 0
+            for name in pairs(s.set) do if seen[name] then common = common + 1 end end
+            union = union + s.n - common
+        end
+    end
+    return union > 0 and inter / union or nil
+end
+
+-- the sculpt preset the model's own mod binding names, and that binding
+local function mod_of(part, fingerprint, siblings)
+    local m = P.resolve_binding(part, "mods", fingerprint, siblings)
+    if not (m.hit and m.level == "model") then return nil, nil end
+    return m.data.sculpt, m
+end
+
+-- how well a stamped entry fits the worn parts: overlap, or nil when it was made for another mod
+local function own_score(entry, worn, mod)
+    local made = entry.data.made_for
+    local o = overlap(entry.sets, worn)
+    if made.mod and mod then
+        if made.mod ~= mod then return nil end
+        o = o or 1
+        return o >= P.SAME_MOD and o or nil
+    end
+    local need = (made.mod or mod) and P.IDENTICAL or P.SAME_MODEL
+    return o and o >= need and o or nil
+end
+
+-- What a player reads as the owner of a user binding; nil when the file does not say.
+function P.owner_label(data)
+    local made = data and data.made_for
+    return made and (made.mod or data.sculpt or data.profile) or nil
+end
+
+-- the user file made for the worn model: entry, or nil. list: every user file of the base.
+function P.match_own(base, worn, mod)
+    local key
+    if in_batch then
+        local ids = {}
+        for i, p in ipairs(worn) do ids[i] = p.id .. ":" .. tostring(p.fingerprint) end
+        key = base .. "|" .. tostring(mod) .. "|" .. table.concat(ids, "|")
+        if own_memo[key] ~= nil then return own_memo[key] or nil end
+    end
+    local list, best, best_o = {}, nil, nil
+    local path, shown = binding_file("user", base)
+    local main = live_json(path)
+    if main and P.validate_binding(main) and main.made_for then list[1] = own_entry(path, shown, main) end
+    for _, e in ipairs(P.own_files[base] or {}) do list[#list + 1] = e end
+    for _, e in ipairs(list) do
+        local o = own_score(e, worn, mod)
+        if o and (not best_o or o > best_o) then best, best_o = e, o end
+    end
+    if key then own_memo[key] = best or false end
+    return best
+end
+
+-- a preset made for another model: hardly any of its keys are on the worn parts
+local function foreign_preset(sp, worn)
+    local has, total, hits = {}, 0, 0
+    for _, p in ipairs(worn) do
+        for _, name in ipairs(p.names or {}) do has[name:match("([^%.]+)$") or name] = true end
+    end
+    for name in pairs(sp.values) do
+        total = total + 1
+        if has[name:match("([^%.]+)$") or name] then hits = hits + 1 end
+    end
+    return next(has) ~= nil and total >= 10 and hits < total * 0.05
+end
+
+-- a user file without made_for: does it apply to the worn model? mods: the valid mods binding.
+-- false comes with the reason shown in the lookup list.
+local function legacy_applies(data, folder, worn, mods)
+    local sp = data.sculpt and P.find_sculpt(data.sculpt, folder)
+    if mods then
+        if data.sculpt and data.sculpt == mods.data.sculpt then return true end
+        if not data.sculpt and not mods.data.sculpt and data.profile == mods.data.profile then return true end
+        for _, p in ipairs(worn) do
+            if sp and sp.channel_hash and sp.channel_hash == p.fingerprint then return true end
+        end
+        return false, "没有记录属于哪个 mod，已改用 mod 自带的绑定"
+    end
+    if sp and P.adapter.scoped_bindings and foreign_preset(sp, worn) then
+        return false, "没有记录属于哪个 mod，捏脸配置和当前模型对不上"
+    end
+    return true
+end
+
+-- Returns { part, chain = {{path, exists, hit, level, error?, note?, owner?, outdated?}}, hit = shown path?, source?, data?,
+--           base? (representative part ID, or "default"), level?, folder?, own? }
+-- own: a user binding stamped for this model. note: why a file that is fine does not apply; owner:
+-- whose binding a user file is; outdated: a user file without made_for that gave way.
 -- level: "model" / "default".
 -- only_source = "mods": the chain a mod alone defines (the defaults for reset / A-B preview).
 -- fingerprint: the worn mesh's channel fingerprint for this part; siblings: the other worn parts
 -- ({id, fingerprint}). A mods file whose fingerprints disagree with any worn part of the model is stale.
-function P.resolve_binding(part, only_source, fingerprint, siblings)
+local function resolve(part, only_source, fingerprint, siblings)
     local base = P.binding_base(part)
     local steps = { { base = base, level = "model" }, { base = "default", level = "default" } }
     local worn = { [part] = fingerprint }
@@ -224,6 +366,16 @@ function P.resolve_binding(part, only_source, fingerprint, siblings)
         if s.id ~= part and P.folder_of(s.id) == folder then worn[s.id] = s.fingerprint end
     end
     local res = { part = part, chain = {} }
+    local own, mods, worn_list
+    if only_source ~= "mods" then
+        worn_list = {}
+        for _, s in ipairs(siblings or {}) do
+            if P.folder_of(s.id) == folder then worn_list[#worn_list + 1] = s end
+        end
+        local mod
+        mod, mods = mod_of(part, fingerprint, siblings)
+        own = P.match_own(base, worn_list, mod)
+    end
     local sources = only_source and { only_source } or { "user", "mods" }
     local checks = {}
     -- scoped adapters (several actors) let any user file win over a mod's
@@ -236,12 +388,39 @@ function P.resolve_binding(part, only_source, fingerprint, siblings)
             for _, source in ipairs(sources) do checks[#checks+1] = {step, source} end
         end
     end
+    -- the other user files of the model, right after its main one; the one that applies leads
+    local main_shown = select(2, binding_file("user", base))
+    if own and own.shown ~= main_shown then table.insert(checks, 1, { steps[1], "user", own }) end
+    if not only_source then
+        for i, check in ipairs(checks) do
+            if check[1].level == "model" and check[2] == "user" and not check[3] then
+                local n = i
+                for _, e in ipairs(P.own_files[base] or {}) do
+                    if not own or e.path ~= own.path then n = n + 1; table.insert(checks, n, { steps[1], "user", e }) end
+                end
+                break
+            end
+        end
+    end
     for _, check in ipairs(checks) do
-        local step, source = check[1], check[2]
+        local step, source, extra = check[1], check[2], check[3]
         local path, shown = binding_file(source, step.base)
+        if extra then path, shown = extra.path, extra.shown end
         local data = live_json(path)
         local entry = { path = shown, exists = data ~= nil, hit = false, level = step.level }
-        if data and not res.hit then
+        local personal = source == "user" and step.level == "model"
+        local skip = false
+        if data and personal and not only_source then
+            entry.owner = P.owner_label(data)
+            if data.made_for then
+                skip = not own or own.shown ~= shown
+                if skip and not res.hit then entry.note = "是另一个 mod 的保存" end
+            elseif P.validate_binding(data) then
+                local applies, why = legacy_applies(data, folder, worn_list, mods)
+                if not applies then skip, entry.outdated, entry.note = true, true, why end
+            end
+        end
+        if data and not res.hit and not skip then
             local ok, msg = P.validate_binding(data)
             local fps = type(data.fingerprints) == "table" and data.fingerprints or nil
             if ok and source == "mods" and fps then
@@ -255,6 +434,8 @@ function P.resolve_binding(part, only_source, fingerprint, siblings)
                 entry.hit = true
                 res.hit, res.source, res.data, res.base, res.level = shown, source, data, step.base, step.level
                 res.folder = step.base ~= "default" and P.folder_of(step.base) or nil
+                res.own = personal and data.made_for ~= nil or nil
+                data.made_for = nil   -- long; only the matching above needs it
             else
                 entry.error = msg
             end
@@ -302,19 +483,82 @@ function P.legacy_bindings(parts)
     return out
 end
 
+-- Outside a scan each call reads from disk, every file once.
+function P.resolve_binding(part, only_source, fingerprint, siblings)
+    if in_batch then return resolve(part, only_source, fingerprint, siblings) end
+    local cache, memo = json_cache, own_memo
+    json_cache, own_memo, in_batch = {}, {}, true
+    local ok, res = pcall(resolve, part, only_source, fingerprint, siblings)
+    json_cache, own_memo, in_batch = cache, memo, false
+    if not ok then error(res, 0) end
+    return res
+end
+
 function P.read_binding(source, base)
     return live_json((binding_file(source, base)))
 end
 
--- base: a part ID (written to user/<model>/<part>.json) or "default" (user/default.json)
-function P.write_binding(base, data)
+-- the user file a binding for the worn model goes to: the one already made for it, else the
+-- model's main file when that is free or is the one in effect, else a new R@<id>.json
+local function own_path(base, worn, made_for)
+    local mod, mods = mod_of(worn[1].id, worn[1].fingerprint, worn)
+    local own = P.match_own(base, worn, mod)
+    if own then return own.path, own.shown end
+    local path, shown = binding_file("user", base)
+    local main = live_json(path)
+    if not main or (not main.made_for and legacy_applies(main, P.folder_of(base), worn, mods)) then return path, shown end
+    local names = {}
+    for part, list in pairs(made_for.parts) do names[#names + 1] = part .. ":" .. table.concat(list, ",") end
+    table.sort(names)
+    local stem = base .. "@" .. U.file_id(made_for.mod or U.fnv(table.concat(names, "|")))
+    local taken = {}
+    for _, e in ipairs(P.own_files[base] or {}) do taken[e.path:lower()] = true end
+    local id, n = stem, 1
+    while true do
+        path, shown = binding_file("user", base, id)
+        if not taken[path:lower()] then return path, shown end
+        n = n + 1
+        id = stem .. "-" .. n
+    end
+end
+
+-- keep P.own_files in step with a file just written; data nil = deleted
+local function remember_own(base, path, shown, data)
+    own_memo = {}
+    if path == (binding_file("user", base)) then return end
+    local list = P.own_files[base] or {}
+    P.own_files[base] = list
+    for i = #list, 1, -1 do if list[i].path == path then table.remove(list, i) end end
+    if data then list[#list + 1] = own_entry(path, shown, U.copy(data)) end
+end
+
+-- base: a part ID (written to user/<model>/<part>.json) or "default" (user/default.json).
+-- worn: the parts it is made for ({id, fingerprint, names}); the file is then stamped with them and
+-- goes to that model's own file, leaving the bindings of other mods alone.
+function P.write_binding(base, data, worn)
     data.schema = P.BINDING_SCHEMA
+    data.made_for = nil
+    local folder, mine = P.folder_of(base), {}
+    for _, p in ipairs(base ~= "default" and worn or {}) do
+        if P.folder_of(p.id) == folder then mine[#mine + 1] = p end
+    end
+    if #mine > 0 then
+        local parts = {}
+        for _, p in ipairs(mine) do
+            local names = {}
+            for _, name in ipairs(p.names or {}) do if name ~= "" then names[#names + 1] = name end end
+            if #names > 0 then parts[p.id] = names end
+        end
+        data.made_for = { mod = (mod_of(mine[1].id, mine[1].fingerprint, mine)), parts = parts }
+    end
     if base ~= "default" then data.part = base end
     local ok, msg = P.validate_binding(data)
     if not ok then return false, "E_SCHEMA", msg end
     local path, shown = binding_file("user", base)
+    if data.made_for then path, shown = own_path(base, mine, data.made_for) end
     if json_cache then json_cache[path] = nil end
     if not U.save_json(path, data) then return false, "E_IO", "write failed" end
+    remember_own(base, path, shown, data)
     return true, nil, nil, { path = shown }
 end
 
@@ -323,9 +567,57 @@ function P.user_binding_exists(base)
 end
 
 function P.tombstone_binding(base)
+    own_memo = {}
     local path = binding_file("user", base)
     if json_cache then json_cache[path] = nil end
     return U.save_json(path, { deleted = true })
+end
+
+-- drop the user files that apply to the worn parts, until none does; false = there was none
+function P.tombstone_own(part, worn)
+    local fingerprint
+    for _, p in ipairs(worn) do if p.id == part then fingerprint = p.fingerprint end end
+    local base, dropped = P.binding_base(part), false
+    for _ = 1, 32 do
+        local r = P.resolve_binding(part, nil, fingerprint, worn)
+        if not (r.hit and r.source == "user" and r.level == "model") then break end
+        local path = P.user_path(base, r.hit)
+        if json_cache then json_cache[path] = nil end
+        if not path or not U.save_json(path, { deleted = true }) then return nil end
+        remember_own(base, path, r.hit, nil)
+        dropped = true
+    end
+    return dropped
+end
+
+-- the file of a user binding of the base shown as `shown`; nil when it is not one
+function P.user_path(base, shown)
+    local path, main = binding_file("user", base)
+    if shown == main then return path end
+    for _, e in ipairs(P.own_files[base] or {}) do if e.shown == shown then return e.path end end
+    return nil
+end
+
+function P.read_user_binding(base, shown)
+    local path = P.user_path(base, shown)
+    return path and live_json(path) or nil
+end
+
+local function load_own(paths)
+    P.own_files = {}
+    local found = {}
+    for p in pairs(paths) do
+        local folder, base, id = p:match("^ShapeKeySystem\\user\\([^\\]+)\\([^\\@]+)@([^\\]+)%.json$")
+        if folder then found[#found + 1] = { path = p, folder = folder, base = base, id = id } end
+    end
+    table.sort(found, function(a, b) return a.path < b.path end)
+    for _, f in ipairs(found) do
+        local data = live_json(f.path)
+        if data and P.folder_of(f.base) == f.folder and P.validate_binding(data) and data.made_for then
+            local path, shown = binding_file("user", f.base, f.base .. "@" .. f.id)
+            remember_own(f.base, path, shown, data)
+        end
+    end
 end
 
 -- ---------------------------------------------------------------- sculpt presets
@@ -335,9 +627,10 @@ P.sculpt_list = {}
 
 -- P.sculpt_errors: { path, id, msg } of the files left out of the list because they are invalid
 function P.load_sculpt()
-    json_cache = nil   -- 重新读盘时绑定文件也一起重读
+    json_cache, own_memo = nil, {}   -- 重新读盘时绑定文件也一起重读
     local list, errors = {}, {}
     local paths = U.json_paths()
+    load_own(paths)
     for _, source in ipairs({ "user", "mods" }) do
         local found = {}
         local root = "^ShapeKeySystem\\" .. source .. "\\"
@@ -422,14 +715,15 @@ function P.tombstone_sculpt(folder, id)
 end
 
 -- copy an external file into user/ after validation (kind: "bindings" / "sculpt" / "profiles")
-function P.import(kind, path, base)
+-- worn: the parts a binding is meant for (P.write_binding)
+function P.import(kind, path, base, worn)
     local data = U.load_json(path)
     if not data then return false, "E_IO", "cannot read " .. tostring(path) end
     if kind == "bindings" then
         local ok, msg = P.validate_binding(data)
         if not ok then return false, "E_SCHEMA", msg end
         base = base or data.part or "default"
-        return P.write_binding(base, data)
+        return P.write_binding(base, data, worn)
     elseif kind == "sculpt" then
         local ok, msg = P.validate_sculpt(data)
         if not ok then return false, "E_SCHEMA", msg end

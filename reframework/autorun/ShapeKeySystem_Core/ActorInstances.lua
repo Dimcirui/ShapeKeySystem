@@ -242,6 +242,7 @@ local function build(raw, options, old)
     local t0 = Perf.clock()
     local binding, bindings, warnings = binding_of(raw.parts)
     local actor = adapter.actor_of and adapter.actor_of(raw.face) or nil
+    if M.identify then binding = M.identify(actor, raw.parts, binding) or binding end
     local sel, manual_sculpt
     if actor and M.selection then sel, manual_sculpt = M.selection(actor, raw.parts, binding) end
     -- An unbound background actor matches its own mesh, just like the edited character.

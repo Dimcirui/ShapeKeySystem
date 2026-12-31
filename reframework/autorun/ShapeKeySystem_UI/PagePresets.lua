@@ -9,7 +9,7 @@ local L = require("ShapeKeySystem_Core.I18n")
 
 local Page = {}
 local C = T.c
-local max = math.max
+local max, min = math.max, math.min
 
 local SOURCE = { builtin = "内置", mod = "mod 自带", mods = "mod 自带", user = "用户" }
 
@@ -46,11 +46,24 @@ local function binding_card(ctx, x, y, w)
             D.rrect(x + 12, cy, w - 24, 26, 3, bg)
             D.outline(x + 12, cy, w - 24, 26, 3, 1, c.hit and C.brass or C.line)
             D.text_mid(tostring(i), x + 20, cy, 26, C.faint, W.mono())
-            D.text_mid(c.path, x + 40, cy, 26, c.exists and C.text or C.faint, W.mono(), w - 200)
             local tag = c.error and L.f("错误：%s", L.tr(c.error)) or (c.hit and "命中" or (c.exists and "存在 · 未采用" or "—"))
-            local col = c.error and C.error or (c.hit and C.ok or C.muted)
-            local tw2 = D.measure(W.small(), tag)
-            D.text_mid(tag, x + w - 24 - tw2, cy, 26, col, W.small())
+            if c.note then tag = L.tr(c.note) end
+            if c.owner then tag = L.f("%s 的保存", c.owner) .. " · " .. (c.hit and L.tr("命中") or L.tr("未采用")) end
+            local col = c.error and C.error or (c.hit and C.ok or c.outdated and C.warn or C.muted)
+            local right = x + w - 24
+            -- a user binding of another mod, or one that does not say: use it for the worn model
+            if part and c.exists and (c.owner or c.outdated) and not c.hit then
+                local bw = D.measure(W.small(), L.tr("用到当前模型")) + 20
+                right = right - bw + 6
+                if W.button("用到当前模型", right, cy + 2, bw, 22, { kind = "ghost", font = W.small() }) then
+                    call("use_binding", { part = part, path = c.path })
+                end
+                right = right - 10
+            end
+            local tw2 = min(D.measure(W.small(), tag), w * 0.45)
+            D.text_mid(tag, right - tw2, cy, 26, col, W.small(), tw2 + 2)
+            local shown = c.auto and L.f(c.auto == "groups" and "自动识别（键组）：%s" or "自动识别（形态键）：%s", c.preset) or c.path
+            D.text_mid(shown, x + 40, cy, 26, c.exists and C.text or C.faint, c.auto and W.small() or W.mono(), right - tw2 - x - 50)
             cy = cy + 30
         end
         cy = cy + 4
