@@ -328,6 +328,74 @@ do
     check(SKS.call("restore_mod_binding",{part="cha000_10"}),"restore the mod's binding"); tick_n(120)
     check(now()=="ModB" and json.load_file("ShapeKeySystem/user/leon/leon.json").sculpt=="My A","restoring B's own binding keeps A's")
 
+    -- autosave: panel edits are written when another preset or mod takes over and when the panel closes
+    do
+        local ub,ua="ShapeKeySystem/user/leon/sculpt/ModB.json","ShapeKeySystem/user/leon/sculpt/My_A.json"
+        local mod_file="ShapeKeySystem/mods/leon/sculpt/ModB.json"
+        for _,e in ipairs(Presets.sculpt_list) do if e.name=="My A" then ua="ShapeKeySystem/"..e.path:gsub("\\","/"):gsub("^ShapeKeySystem/","") end end
+        local function set(name,v) assert(SKS.call("set_sculpt_key",{name=name,value=v})) end
+        local function value(name) local k=Sculpt.K.by_name[name]; return k and k.value end
+        set("Body_1",.6); tick_n(120); SKS.set_panel_open(false)
+        check(not json.load_file(ub) and st.sculpt.dirty,"an edit made without the panel is not saved by itself")
+        SKS.call("sculpt_undo")
+
+        local before=json.load_file(mod_file).values.Body_1
+        SKS.set_panel_open(true); set("Body_1",.7); tick_n(120); SKS.call("rescan"); tick_n(120)
+        check(not json.load_file(ub) and st.sculpt.dirty and st.sculpt.autosaves,"editing and scanning write nothing while the panel is open")
+        api.select_group_option("ArmorVariantManager","LegB","show",{actor="leon"}); tick_n(5)
+        check(not json.load_file(ub),"another plugin switching a key group writes nothing")
+        SKS.set_panel_open(false)
+        local f=json.load_file(ub)
+        check(f and f.values.Body_1==.7 and f.name=="ModB" and not st.sculpt.dirty and st.sculpt.preset.source=="user",
+            "closing the panel saves into an own copy of the mod's preset")
+        check(json.load_file(mod_file).values.Body_1==before,"the mod's file is unchanged")
+        local held; for _,g in ipairs(f and f.key_groups or {}) do if g.name=="LegB" then held=g.value end end
+        check(held==0,"the option the other plugin holds is not saved")
+        api.clear_selection("ArmorVariantManager",{actor="leon"})
+        json.dump_file(ub,{marker=true}); SKS.set_panel_open(true); SKS.set_panel_open(false)
+        check(json.load_file(ub).marker,"opening and closing without an edit writes nothing")
+
+        -- another preset
+        SKS.set_panel_open(true); set("Body_2",.8)
+        assert(SKS.call("load_sculpt",{name="My B"})); tick_n(5)
+        check(json.load_file(ub).values.Body_2==.8 and value("Body_2")==.25 and st.sculpt.preset.name=="My B",
+            "picking another preset saves the previous one first")
+        SKS.call("sculpt_undo"); tick_n(5)
+        check(value("Body_2")==.8 and st.sculpt.preset.name=="ModB" and not st.sculpt.dirty,"undoing the switch goes back to the previous preset")
+        SKS.call("sculpt_redo"); tick_n(5)
+        check(value("Body_2")==.25 and st.sculpt.preset.name=="My B","redo switches again")
+        assert(SKS.call("load_sculpt",{name="ModB"}))
+
+        -- another mod in the slot, with the panel open; OnlyB keys are not on it
+        set("Body_3",.9); binding_a(); wear(A_mesh)
+        check(json.load_file(ub).values.Body_3==.9 and json.load_file(ub).values.OnlyB_3==.25,"swapping the mod saves the edit first")
+        check(now()=="My A" and value("Body_3")==.25 and value("Body_1")==.25 and not st.sculpt.dirty,"the values of B do not carry over to A")
+        set("Body_4",.5); SKS.set_panel_open(false)
+        check(json.load_file(ua).values.Body_4==.5 and json.load_file(ub).values.Body_4==.25,"an edit on A goes to A's preset")
+        binding_b(); wear(B_mesh)
+        check(value("Body_3")==.9 and value("Body_1")==.7,"back to B: its saved edits")
+
+        -- keys not on the mesh keep their values
+        local fewer={}; for _,n in ipairs(B_mesh) do if n~="OnlyB_10" then fewer[#fewer+1]=n end end
+        wear(fewer); SKS.set_panel_open(true); set("Body_5",.4); SKS.set_panel_open(false)
+        f=json.load_file(ub)
+        check(f.values.Body_5==.4 and f.values.OnlyB_10==.25,"keys of parts not worn stay in the file")
+        wear(B_mesh)
+
+        -- off
+        SKS.call("set_setting",{key="sculpt_autosave",value=false})
+        SKS.set_panel_open(true); set("Body_6",.35); SKS.set_panel_open(false)
+        check(json.load_file(ub).values.Body_6==.25 and st.sculpt.dirty and not st.sculpt.autosaves,"off: closing the panel saves nothing")
+        SKS.call("sculpt_undo"); SKS.call("set_setting",{key="sculpt_autosave",value=true})
+
+        -- back to the mod's version
+        check(st.sculpt.preset.over_mod,"an own copy says that it covers a mod preset")
+        assert(SKS.call("request_delete",{kind="sculpt",name="ModB",folder="leon"})); assert(SKS.call("confirm_delete")); tick_n(120)
+        check(st.sculpt.preset and st.sculpt.preset.source=="mods" and value("Body_1")==.25 and value("Body_3")==.25,
+            "deleting the copy brings the mod's preset back")
+        Presets.load_sculpt()
+    end
+
     -- a binding saved by an earlier version names no mod
     json.dump_file("ShapeKeySystem/user/leon/leon.json",{schema="sks.binding/1",profile="arkit",sculpt="ModC"})
     wear(B_mesh)

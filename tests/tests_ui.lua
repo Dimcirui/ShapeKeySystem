@@ -339,6 +339,20 @@ Panel.ui.win.w = 640; frame()
 check(find("页面出错", false) == nil and #DRAWS > 0, "narrow window draws")
 Panel.ui.win.w = 920; frame()
 
+-- autosave: the hint while an edit waits, saved by closing the panel, and its toggle
+do
+    local name=st.sculpt.keys[1].name
+    local old=st.sculpt.keys[1].value
+    SKS.call("set_sculpt_key",{name=name,value=old>0.5 and 0.2 or 0.8}); frame()
+    check(find("关闭面板或换其他配置时自动保存",true)~=nil,"an edit waiting for autosave says when it is saved")
+    Panel.set_open(false)
+    check(not st.sculpt.dirty and find("有未保存的修改",true)==nil,"closing the panel saves the edit")
+    Panel.set_open(true); frame()
+    SKS.call("set_sculpt_key",{name=name,value=old}); Panel.set_open(false); Panel.set_open(true); frame()
+    click_text("自动保存",true); check(st.settings.sculpt_autosave==false,"the toggle turns autosave off")
+    click_text("自动保存",true); check(st.settings.sculpt_autosave==true,"and on again")
+end
+
 -- key groups: create one from the page, fill an option, switch it, delete it
 check(find("键组", true) ~= nil and find("新建键组", true) ~= nil, "the key group section sits on the sculpt page")
 click_text("新建键组", true); frames(2)

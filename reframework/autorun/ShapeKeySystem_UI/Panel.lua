@@ -190,7 +190,7 @@ local function draw_rail(st, x, y, h)
             if cur or hover then D.rect(x, cy, w - 1, ih, C.panel2) end
             if cur then D.rect(x, cy, 2, ih, C.brass) end
             D.text_mid(p.name, x + 14, cy, ih, (cur or hover) and C.text or C.muted, W.body(), w - 22)
-            if p.key == "sculpt" and st.sculpt.dirty then D.fill_circle(x + w - 16, cy + ih / 2, 3, C.warn) end
+            if p.key == "sculpt" and st.sculpt.dirty and not st.sculpt.autosaves then D.fill_circle(x + w - 16, cy + ih / 2, 3, C.warn) end
             if I.click(x, cy, w - 1, ih) then goto_page(p.key) end
             cy = cy + ih + 2
         end
@@ -269,6 +269,7 @@ function Panel.set_open(on)
         if ui.win and ui.dirty_window then ui.dirty_window = false; save_window() end
     end
     pcall(Blocker.set_enabled, on and SKS.state.settings.block_input ~= false)
+    if SKS.set_panel_open then pcall(SKS.set_panel_open, on) end   -- closing saves the sculpt edits
 end
 
 -- re.on_frame
