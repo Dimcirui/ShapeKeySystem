@@ -3,6 +3,7 @@
  "lang": "en",
  "note": "Script text: the key is the Chinese text exactly as in the Lua source (I18n.lua). untranslated: Chinese literals that are ids, logs or language names and stay as they are.",
  "strings": {
+  "按模组分别保存绑定；自动识别模组对应的预设": "Bindings are saved per mod. The matching presets are identified automatically",
   "支持《街头霸王6》": "Street Fighter 6 support",
   "根据捏脸调整眨眼幅度；减轻嘴唇、牙齿和眉毛穿模": "Adjust blinks to the sculpted face and reduce lip, tooth and brow clipping",
   "鬼武者可分别调节形态键与骨骼表情；支持从散装网格读取形态键原名": "Separate shape key and bone expression controls in Onimusha. Read original shape key names from loose meshes",
