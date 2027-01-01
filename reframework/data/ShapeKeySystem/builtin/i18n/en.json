@@ -3,6 +3,7 @@
  "lang": "en",
  "note": "Script text: the key is the Chinese text exactly as in the Lua source (I18n.lua). untranslated: Chinese literals that are ids, logs or language names and stay as they are.",
  "strings": {
+  "RE4R 减轻内存回收造成的卡顿；不再误报差分管理器面板开着": "Less stutter from memory cleanup in RE4R. No more false notice that the Armor Variant Manager panel is open",
   "按模组分别保存绑定；自动识别模组对应的预设；捏脸修改自动保存": "Bindings are saved per mod. The matching presets are identified automatically. Sculpt edits are saved automatically",
   "支持《街头霸王6》": "Street Fighter 6 support",
   "根据捏脸调整眨眼幅度；减轻嘴唇、牙齿和眉毛穿模": "Adjust blinks to the sculpted face and reduce lip, tooth and brow clipping",
