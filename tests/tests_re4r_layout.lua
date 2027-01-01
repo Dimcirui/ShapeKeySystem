@@ -38,7 +38,9 @@ accesses={};assert(A.layout_valid(root,layout))
 for name in pairs(accesses) do assert(not name:find("weapon"),"unrelated weapon queried during runtime validation") end
 local old=nodes[2].mm;nodes[2].mm=node("replacement",20).mm
 assert(not A.layout_valid(root,layout),"replaced component must fail before writing")
-nodes[2].mm=old;old.count=21;assert(not A.layout_valid(root,layout));old.count=20
+nodes[2].mm=old
+-- 通道数只在定期的完整核对中比较
+old.count=21;layout.checks=nil;assert(not A.layout_valid(root,layout),"channel count change must fail the full check");old.count=20
 root.child=nodes[2];assert(not A.layout_valid(root,layout),"removed child must invalidate its recorded route")
 root.child=nodes[1]
 assert(A.layout_valid(root,layout))
