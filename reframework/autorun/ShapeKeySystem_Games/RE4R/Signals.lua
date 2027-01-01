@@ -126,9 +126,17 @@ end
 
 S.measure = B.measure
 
+local function clear(t) for k in pairs(t) do t[k] = nil end return t end
+
 function S.read(h, P, inv_full)
     local data = h.calibration or data
-    local taps = {}
+    -- 驱动用的句柄跨帧复用中间表;只读快照会留住结果,每次新建
+    local keep = not h.read_only and h.scratch or nil
+    if not keep then
+        keep = {taps = {}, prefetched = {}, provided = {}, needed = {}, poses = {}, evaluate = {{}, {}, {}}}
+        if not h.read_only then h.scratch = keep end
+    end
+    local taps = clear(keep.taps)
     local motion_values = {}
     local mesh = h.mesh
     local native = rawget(_G, "sks_native")
@@ -139,7 +147,7 @@ function S.read(h, P, inv_full)
             local cn, max = got[1], got[2]
             bound = finite(cn) and finite(max) and cn == h.count
             limit = bound and max or 0
-            prefetched = {}
+            prefetched = clear(keep.prefetched)
             for k, name in ipairs(h.tap_names) do prefetched[name] = got[k + 2] end
         end
     end
@@ -181,7 +189,7 @@ function S.read(h, P, inv_full)
     local function select_bones(curves)
         motion_values = curves
         if h.read_only then return end
-        local provided, needed = {}, {}
+        local provided, needed = clear(keep.provided), clear(keep.needed)
         for _, rule in ipairs(data.rules) do
             if not rule.joint and not rule.fallback and rule.taps and finite(source(rule)) then provided[rule.key] = true end
         end
@@ -202,36 +210,31 @@ function S.read(h, P, inv_full)
     if type(native) == "table" and type(native.joint_poses) == "function" and h.joint_addresses then
         local ok, flat = pcall(native.joint_poses, h.joint_addresses)
         if ok and type(flat) == "table" then
-            local poses = {}
+            local poses = keep.poses
             for i, name in ipairs(h.joint_names) do
-                local b = (i - 1) * 7
-                if finite(flat[b + 1]) then
-                    poses[name] = { {x = flat[b + 1], y = flat[b + 2], z = flat[b + 3]},
-                        {x = flat[b + 4], y = flat[b + 5], z = flat[b + 6], w = flat[b + 7]} }
+                local b, pose = (i - 1) * 7, poses[name]
+                if not pose then pose = {p = {}, q = {}}; poses[name] = pose end
+                pose.ok = finite(flat[b + 1])
+                if pose.ok then
+                    local p, q = pose.p, pose.q
+                    p.x, p.y, p.z = flat[b + 1], flat[b + 2], flat[b + 3]
+                    q.x, q.y, q.z, q.w = flat[b + 4], flat[b + 5], flat[b + 6], flat[b + 7]
                 end
             end
             sample_bone = function(name)
                 local pose = poses[name]
-                if pose then return pose[1], pose[2] end
+                if pose and pose.ok then return pose.p, pose.q end
             end
         end
     end
-    local actual = {}
-    local function real_sample(name)
-        if not h.joints[name] then return end
-        if actual[name] == nil then
-            local spec = data.joints[name]
-            local p, q = FaceHold.pose(h.face_address, spec.bone or name)
-            if not p then p, q = sample_bone(name) end
-            actual[name] = {position = p, rotation = q}
-        end
-        return actual[name].position, actual[name].rotation
-    end
+    -- B.evaluate 每个关节只取一次
     local function sample(name)
-        if h.joints[name] then return real_sample(name) end
-        return NativeFace.sample(h.animation, name)
+        if not h.joints[name] then return NativeFace.sample(h.animation, name) end
+        local p, q = FaceHold.pose(h.face_address, data.joints[name].bone or name)
+        if p then return p, q end
+        return sample_bone(name)
     end
-    local values, measured = B.evaluate(data, sample, source, not h.read_only)
+    local values, measured = B.evaluate(data, sample, source, not h.read_only, keep.evaluate)
     if not data.generic then NativeFace.apply(h.animation, values) end
     for _, key in ipairs(h.keys) do P[key] = (values[by_key[key]] or 0) * inv_full end
     return values, measured, taps
