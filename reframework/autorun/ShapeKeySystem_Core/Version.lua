@@ -7,10 +7,11 @@
 local V = {}
 
 V.name = "ShapeKeySystem"
-V.number = "1.34.1"
+V.number = "1.35.0"
 V.author = "Dimcirui, MK, funnyguyz, Kevin, Motoka, Moon"
 
 V.history = {
+    { version = "1.35.0", notes = "RE4R 可按枪种和防弹衣耐久触发；修复 RE9 照相模式卡死" },
     { version = "1.34.1", notes = "RE4R 减轻内存回收造成的卡顿；不再误报差分管理器面板开着" },
     { version = "1.34.0", notes = "按模组分别保存绑定；自动识别模组对应的预设；捏脸修改自动保存" },
     { version = "1.33.0", notes = "支持《街头霸王6》" },
