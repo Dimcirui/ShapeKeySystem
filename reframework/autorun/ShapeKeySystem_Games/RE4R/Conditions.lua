@@ -308,8 +308,8 @@ local function has_invincible_track(motion, node)
     if not motion_info then
         local ok, info = pcall(sdk.create_instance, "via.motion.MotionInfo")
         if not ok or not info then return false end
-        local rok, kept = pcall(info.add_ref, info)
-        motion_info = rok and kept or info
+        if not pcall(info.add_ref_permanent, info) then return false end -- see NativePose.query
+        motion_info = info
     end
     local bank, id = call(node, "get_MotionBankID"), call(node, "get_MotionID")
     if not finite(bank) or not finite(id) then return false end

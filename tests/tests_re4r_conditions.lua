@@ -141,7 +141,7 @@ do
     -- motion info: the track name hashes of each motion id
     local tracks = { [7] = { 0x12345678, 0xF18A8050 }, [8] = { 0x12345678 } }
     local layer_ids, info_reads = {}, 0
-    local info = { id = nil, call = function(self, name, t)
+    local info = { id = nil, add_ref_permanent = function(self) return self end, call = function(self, name, t)
         if name == "get_TracksCount" then return #(tracks[self.id] or {}) end
         if name == "getTracksNameHash(System.UInt32)" then return tracks[self.id][t + 1] end
     end }

@@ -16,11 +16,8 @@ local function call(o, method, ...)
 end
 local function buffers()
     if info and data then return true end
-    local ok = pcall(function()
-        info = sdk.create_instance("via.motion.MotionInfo"):add_ref()
-        data = sdk.create_instance("via.motion.AnimationTransformData"):add_ref()
-    end)
-    if not ok then info, data = nil, nil end
+    local ok, a, b = pcall(Pose.query)
+    if ok then info, data = a, b end
     return ok
 end
 -- 拍照表情由独立的 MiniMotionPlayer 播放，头部的 Motion 层里看不到它。

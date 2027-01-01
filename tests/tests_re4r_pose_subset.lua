@@ -9,6 +9,7 @@ local Hash = require("ShapeKeySystem_Core.NameHash")
 local function object(methods)
     local o = methods or {}
     o.add_ref = function(self) return self end
+    o.add_ref_permanent = o.add_ref
     o.get_address = function(self) return self.address or 123 end
     o.call = function(self,name,...)
         trace[#trace+1] = name
