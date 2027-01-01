@@ -546,6 +546,41 @@ do
     WEIGHTS[0] = 0.5; compare_reads("in bounds")
     count = 0; compare_reads("zero weight count"); count = #CHANNELS
     length = 0; compare_reads("empty managed list"); length = #CHANNELS
+    -- 驱动句柄跨帧复用中间表：上一帧读到的姿态不能在骨骼读不到之后继续生效
+    local every = {}
+    for i = 1, 52 do every[i] = i end
+    h = A.bind(ARMOR, every)
+    local moved = {}
+    for name, joint in pairs(ARMOR._joints) do
+        local p = joint.get_LocalPosition()
+        moved[name] = joint.get_LocalPosition
+        joint.get_LocalPosition = function() return {x = p.x + .004, y = p.y + .004, z = p.z + .004} end
+    end
+    compare_reads("moved joints")
+    local active = 0
+    local first = Signals.read(h, {}, 1)
+    for _, v in pairs(first) do if v > 0 then active = active + 1 end end
+    check(active > 0, "moved joints drive some outputs")
+    for name, joint in pairs(ARMOR._joints) do joint.get_LocalPosition = function() return nil end end
+    compare_reads("joints lost after a good read")
+    for name, joint in pairs(ARMOR._joints) do joint.get_LocalPosition = moved[name] end
+    compare_reads("joints restored")
+    check(Signals.read(h, {}, 1) == Signals.read(h, {}, 1), "a driving handle reuses its result tables")
+    local snapshot = Signals.bind(ARMOR, {}, cal, true)
+    local kept = Signals.read(snapshot, {}, 1)
+    check(kept ~= Signals.read(snapshot, {}, 1), "read-only snapshots keep their own results")
+    -- 查询缓存只在一次回调内有效，查不到的结果同样不留到下一次
+    A.cache_begin()
+    local root_before = A.primary_root()
+    current = false
+    check(root_before ~= nil and A.primary_root() == root_before, "lookups repeat within one callback")
+    A.cache_end()
+    A.cache_begin()
+    check(A.primary_root() == nil, "a new callback looks up again")
+    current = true
+    check(A.primary_root() == nil, "an absent result repeats within one callback")
+    A.cache_end()
+    check(A.primary_root() == root_before, "nothing is kept outside a callback")
 end
 local ok,code,msg=SKS.call("set_profile",{id="synthetic"})
 check(ok,"synthetic exact-name profile selected: "..tostring(msg))

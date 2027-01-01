@@ -529,22 +529,36 @@ end
 -- Lookup results, including absent objects, live only within one engine callback.
 local lookup
 local absent = {}
-function A.cache_begin() lookup = {} end
-function A.cache_end() lookup, snapshot_cache = nil, nil end
+-- The tables are kept and emptied, so a callback allocates none of its own.
+local buckets = {}
+local function clear(t) for k in pairs(t) do t[k] = nil end end
+local function drop()
+    for _, bucket in ipairs(buckets) do
+        if bucket.used then
+            bucket.used = false
+            clear(bucket.single); clear(bucket.pairs)
+        end
+    end
+end
+function A.cache_begin() drop(); lookup = true end
+function A.cache_end() drop(); lookup, snapshot_cache = nil, nil end
 local function memo(fn)
-    local bucket = {}
+    local bucket = {single = {}, pairs = {}, used = false}
+    buckets[#buckets + 1] = bucket
     return function(key, second)
         if not lookup then return fn(key, second) end
-        local group = lookup[bucket]
-        if not group then group = {}; lookup[bucket] = group end
-        local k, k2 = key == nil and absent or key, second == nil and absent or second
-        local row = group[k]
-        if not row then row = {}; group[k] = row end
+        local k = key == nil and absent or key
+        local row, k2 = bucket.single, k
+        if second ~= nil then
+            row, k2 = bucket.pairs[k], second
+            if not row then row = {}; bucket.pairs[k] = row; bucket.used = true end
+        end
         local value = row[k2]
         if value == nil then
             value = fn(key, second)
             if value == nil then value = absent end
-            row[k2] = value
+            -- fn may have ended the cache (a lifecycle hook); nothing is kept then
+            if lookup then row[k2] = value; bucket.used = true end
         end
         if value == absent then return nil end
         return value
