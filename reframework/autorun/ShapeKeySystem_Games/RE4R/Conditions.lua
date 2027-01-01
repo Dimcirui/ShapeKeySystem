@@ -124,6 +124,7 @@ local CATEGORY = {
     is_invincible = "受击", is_wounded = "受击", last_hit_part = "受击", last_hit_side = "受击", dead_type = "受击",
     is_talk_acting = "其他", is_wireless_call = "其他", is_event_locked = "其他", is_restriction_all = "其他",
     is_body_draw_off = "其他", chapter = "其他", stage_id = "其他", is_paused = "其他", has_armor_mesh = "其他",
+    armor_durability = "其他",
 }
 local defs_by_id = {}
 local function def(value)
@@ -161,7 +162,9 @@ def({ id = "is_paused", kind = "bool", label = "游戏暂停" })
 def({ id = "hp_pct", kind = "number", label = "血量 %", min = 0, max = 100 })
 def({ id = "hp_decreased", kind = "bool", label = "掉血事件（配合保持时间）" })
 def({ id = "hp_increased", kind = "bool", label = "回血事件（配合保持时间）" })
+-- 有完好的防弹衣；损坏后耐久为 0，算没有。id 是旧名，与 ArmorVariantManager 相同
 def({ id = "has_armor_mesh", kind = "bool", label = "有护甲" })
+def({ id = "armor_durability", kind = "number", label = "防弹衣耐久 %", min = 0, max = 100 })
 def({ id = "dead", kind = "bool", label = "死亡" })
 local vital = { id = "hp_vital", kind = "enum", label = "游戏生命状态", options = {
     { value = 0, label = "正常（Fine）" }, { value = 2, label = "危险（Danger）" }, { value = 4, label = "死亡（Dead）" },
@@ -173,11 +176,28 @@ for _, g in ipairs(GROUPS) do
     table.sort(options, function(a, b) return a.value < b.value end)
     def({ id = g.id, kind = "enum", label = g.label, options = options, any_value = ANY, none_value = 0 })
 end
--- 粗分类取自 PlayerEquipment 的四个布尔，判定顺序即优先级；值写进配置，新增档位只能往后加。
-def({ id = "weapon_kind", kind = "enum", label = "手持武器类型", options = {
-    { value = 0, label = "枪械" }, { value = 1, label = "刀" }, { value = 2, label = "投掷物" },
+-- 粗分类取自 PlayerEquipment 的四个布尔，判定顺序即优先级；枪再按引擎的 chainsaw.WeaponCategory 细分，
+-- 取值为 GUN_BASE + 分类。认不出种类的枪为 0，选「枪械（任意）」时匹配所有枪。
+-- 取值与 ArmorVariantManager 相同，写进配置；新增档位只能用新的整数。
+local GUN, GUN_BASE = 0, 10
+local RIFLE = GUN_BASE + 4
+local weapon_kind = { id = "weapon_kind", kind = "enum", label = "手持武器类型", options = {
+    { value = GUN, label = "枪械（任意）" },
+    { value = GUN_BASE, label = "手枪" }, { value = GUN_BASE + 1, label = "霰弹枪" },
+    { value = GUN_BASE + 2, label = "冲锋枪" }, { value = RIFLE, label = "步枪" },
+    { value = GUN_BASE + 5, label = "马格南" }, { value = GUN_BASE + 8, label = "弓弩" },
+    { value = GUN_BASE + 9, label = "火箭筒" },
+    { value = 1, label = "刀" }, { value = 2, label = "投掷物" },
     { value = 3, label = "徒手" }, { value = 4, label = "其他" },
-} })
+}, matches = function(cur, want)
+    return cur ~= nil and (cur == want or (want == GUN and cur >= GUN_BASE))
+end }
+def(weapon_kind)
+-- WeaponCategory → 枪种；AssaultRifle（3）并入步枪
+local BY_CATEGORY = { [3] = RIFLE }
+for _, o in ipairs(weapon_kind.options) do
+    if o.value >= GUN_BASE then BY_CATEGORY[o.value - GUN_BASE] = o.value end
+end
 local WEAPON_FLAGS = { "get_IsEquipGun", "get_IsEquipKnife", "get_IsEquipGrenade", "get_IsBareHands" }
 -- 下面三个的档位在 C.init 里从引擎枚举取，取值是引擎原始整数，与 ArmorVariantManager 一致。
 -- 上次受击的部位和左右会一直保持到下一次受击。
@@ -340,6 +360,33 @@ local function jack_motion_name(body)
     end
 end
 
+local category_method
+local function category_of(id)
+    if not category_method then
+        local ok, method = pcall(function()
+            return sdk.find_type_definition("chainsaw.ItemIDDefine"):get_method("getWeaponCategory(chainsaw.WeaponID)")
+        end)
+        category_method = ok and method or nil
+        if not category_method then return nil end
+    end
+    local ok, value = pcall(category_method.call, category_method, nil, id)
+    if ok and finite(value) and value >= 0 then return value end
+end
+
+-- 枪种，认不出为 nil。SWF 的自定义武器由它挂的 getWeaponCategory 按模板武器回答；挂钩被别的脚本
+-- 抢先时答 -1，这时换成原版编号再问。同一编号在不同战役里可以是不同的武器，不按编号缓存
+local function gun_type(equipment)
+    local id = call(equipment, "get_EquipWeaponID")
+    if not finite(id) or id < 0 then return nil end
+    local category = category_of(id)
+    local swf = not category and rawget(_G, "SWF")
+    if type(swf) == "table" and type(swf.vanilla_of) == "function" then
+        local ok, vanilla = pcall(swf.vanilla_of, id)
+        if ok and finite(vanilla) and vanilla ~= id then category = category_of(vanilla) end
+    end
+    return category and BY_CATEGORY[category]
+end
+
 -- 采样和 Core 的血量推导之后调用：由旧布尔算出合成条件。
 function C.derive(V)
     for _, g in ipairs(GROUPS) do
@@ -404,7 +451,7 @@ function C.sample(V, _, wanted)
         local status = call(context, "getHitPointVital")
         if finite(status) then V.hp_vital = status end
     end
-    local body = (want("has_armor_mesh") or want("is_burning") or want("is_wounded") or want("jack_kind")
+    local body = (want("is_burning") or want("is_wounded") or want("jack_kind")
         or want("invincible_source") or want("is_dodge_motion")) and call(context, "get_BodyUpdater")
     -- 任一动作层的动作是闪避动作
     if want("is_dodge_motion") then
@@ -461,15 +508,6 @@ function C.sample(V, _, wanted)
         local arm = call(body, "get_NextAddArmIndex")
         if finite(arm) then V.is_wounded = arm == 4 or arm == 5 end
     end
-    -- 护甲模型或游戏判定的护甲服装，任一为真就算有护甲
-    if want("has_armor_mesh") then
-        local armor = call(body, "get_HasArmorMesh")
-        if armor ~= true then
-            local costume = call(context, "get_IsArmorCostume")
-            if type(costume) == "boolean" then armor = costume end
-        end
-        if type(armor) == "boolean" then V.has_armor_mesh = armor end
-    end
     -- 普通火焰攻击只挂燃烧特效、不置 IsInBurnDamage；特效编号熄灭后回到 -1。
     if want("is_burning") then
         local bok, burn = pcall(function() return body and body:get_field("_CurrentBurnEffectID") end)
@@ -507,12 +545,26 @@ function C.sample(V, _, wanted)
         if finite(value) then V.chapter = value end
     end
     -- PlayerEquipment 挂在头部对象上，只能经 HeadUpdater 的字段取到。
-    local head = want("weapon_kind") and call(context, "get_HeadUpdater")
+    local want_armor = want("has_armor_mesh") or want("armor_durability")
+    local head = (want("weapon_kind") or want_armor) and call(context, "get_HeadUpdater")
     local fok, equipment = pcall(function() return head and head:get_field("<Equipment>k__BackingField") end)
     if fok and equipment and sdk.is_managed_object(equipment) then
-        V.weapon_kind = 4
-        for index, method in ipairs(WEAPON_FLAGS) do
-            if call(equipment, method) == true then V.weapon_kind = index - 1; break end
+        if want("weapon_kind") then
+            local kind
+            for index, method in ipairs(WEAPON_FLAGS) do
+                if call(equipment, method) == true then kind = index - 1; break end
+            end
+            if kind == nil or kind == GUN then kind = gun_type(equipment) or kind or 4 end
+            V.weapon_kind = kind
+        end
+        -- 看装备的耐久，不看模型：get_HasArmorMesh 只表示服装配没配防弹衣模型，没穿时也可能为真
+        if want_armor then
+            local exists = call(equipment, "existsArmor")
+            local left = exists == false and 0 or exists == true and call(equipment, "getArmorDurabilityProportion")
+            if finite(left) then
+                V.armor_durability = math.max(0, math.min(100, left))
+                V.has_armor_mesh = left > 0
+            end
         end
     end
     return true

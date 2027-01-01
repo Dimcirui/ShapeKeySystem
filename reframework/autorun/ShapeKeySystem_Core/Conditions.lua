@@ -3,7 +3,8 @@
 -- Design taken from the user's RE4 MOD Variant Manager (Conditions/Registry.lua):
 --   def = { id (stored in configs, never rename), kind = "bool" | "number" | "enum", label,
 --           get(V) -> value | nil, options = {{value, label}} for enums,
---           any_value / none_value (enums, optional): the option any_value means "not none_value" }
+--           any_value / none_value (enums, optional): the option any_value means "not none_value",
+--           matches(cur, want) (enums, optional): for options that include others (default: equal) }
 --   nil means "cannot read" and counts as NOT satisfied (never as false).
 --   cond = { type, op, value, band }   rule = { conditions, logic = "AND" | "OR", hold }
 --   An empty rule never matches; an unknown condition id evaluates false (retired ids degrade).
@@ -117,6 +118,8 @@ function C.eval_condition(cond)
             local n = tonumber(cur)
             if n == nil then was[cond] = false; return false end
             eq = n ~= (d.none_value or 0)
+        elseif d.matches then
+            eq = d.matches(tonumber(cur), tonumber(cond.value))
         else
             eq = cur == cond.value or (tonumber(cur) ~= nil and tonumber(cur) == tonumber(cond.value))
         end

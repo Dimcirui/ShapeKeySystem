@@ -40,7 +40,7 @@ Leon 与 Ada 的自定义头部在扫描时补齐可写数量，检查 MeshReady
 | `ShapeKeySystem_Games/RE4R/NativeDeform.lua` | 九项原生修正输入登记与恢复 |
 | `ShapeKeySystem_Games/RE4R/BoneHold.lua` | 表情骨骼范围与中立姿态采集所用的动画层 |
 | `ShapeKeySystem_Games/RE4R/Input.lua` | 鼠标与键盘游戏命令屏蔽、光标恢复 |
-| `ShapeKeySystem_Games/RE4R/Conditions.lua` | 玩家动作、血量、生命状态与护甲网格条件 |
+| `ShapeKeySystem_Games/RE4R/Conditions.lua` | 玩家动作、血量、生命状态、手持武器与防弹衣条件 |
 | `ShapeKeySystem_Games/RE4R/Cutscene.lua` | 时间线播放状态与过场驱动开关 |
 | `ShapeKeySystem_Games/RE4R/Playback.lua` | 录制信号回放、玩家身份检查和录制视线 |
 | `ShapeKeySystem_Core/NativeSignals.lua` | 原生信号诊断状态、录制和保存 |
@@ -132,7 +132,7 @@ RE4R 的装箱元素 `ToString()` 会返回错误的数值，通道哈希改从 
 
 血量来自 `get_HitPoint()` 的 `get_CurrentHitPoint` 和 `get_DefaultHitPoint`；Core 计算 `hp_pct`、`hp_decreased` 和 `hp_increased`。血量变化事件配合规则的保持时间使用。玩家身份变化时清除比较基线，避免把角色切换识别为受伤。差分管理器的 `hp_ratio` 在 SKS 中对应 `hp_pct`，其余动作条件沿用 `is_*` 标识。
 
-`hp_vital` 读取 `getHitPointVital`，选项优先从 `chainsaw.character.Vital` 枚举取得。护甲条件只表示 `get_HasArmorMesh`，不表示角色处于战斗或穿着某件自定义衣服。
+`hp_vital` 读取 `getHitPointVital`，选项优先从 `chainsaw.character.Vital` 枚举取得。护甲条件读 `PlayerEquipment` 的防弹衣耐久，大于 0 为有护甲，损坏算没有；`get_HasArmorMesh` 只表示服装配没配防弹衣模型，不用它判断。手持武器中的枪按 `ItemIDDefine.getWeaponCategory` 细分枪种，「枪械（任意）」匹配所有枪。
 
 ## 过场驱动开关
 

@@ -288,9 +288,65 @@ do
     RC.sample(V, 6, { last_hit_part = true, last_hit_side = true, chapter = true, stage_id = true, is_talk_acting = true })
     check(V.last_hit_part == 0 and V.last_hit_side == 2 and V.chapter == 22300 and V.stage_id == 47410
         and V.is_talk_acting == true and not calls.get_State, "hit part / side, chapter, stage and talk acting are read")
-    clear(); calls = {}
-    RC.sample(V, 7, { has_armor_mesh = true })
-    check(V.has_armor_mesh == true and calls.get_IsArmorCostume, "no armor mesh but an armor costume: has armor")
+    -- body armor and weapon kind, both from PlayerEquipment; the costume's armor model does not count
+    local gear = { get_IsBareHands = true, existsArmor = false, getArmorDurabilityProportion = 0 }
+    local equipment = obj(gear)
+    local saved_call, saved_managed = ctx.call, sdk.is_managed_object
+    local has_head = true
+    ctx.call = function(self, name, ...)
+        if name == "get_HeadUpdater" then
+            return has_head and { get_field = function(_, f) return f == "<Equipment>k__BackingField" and equipment or nil end } or nil
+        end
+        return saved_call(self, name, ...)
+    end
+    sdk.is_managed_object = function() return true end
+    local function armor(exists, percent)
+        gear.existsArmor, gear.getArmorDurabilityProportion = exists, percent
+        clear(); calls = {}
+        RC.sample(V, 7, { has_armor_mesh = true })
+        return V.has_armor_mesh, V.armor_durability
+    end
+    local function pair(a, b, x, y) return a == x and b == y end
+    local a, b = armor(false, 0)
+    check(pair(a, b, false, 0) and not calls.get_IsArmorCostume and not calls.get_IsEquipGun, "no body armor, armor costume: no armor")
+    a, b = armor(true, 69.3); check(pair(a, b, true, 69.3), "intact body armor")
+    a, b = armor(true, 0); check(pair(a, b, false, 0), "broken body armor counts as none")
+    a, b = armor(nil, nil); check(pair(a, b, nil, nil), "unreadable armor stays unread")
+    has_head = false; a, b = armor(true, 50); has_head = true
+    check(pair(a, b, nil, nil), "no equipment: armor stays unread")
+
+    -- gun types: the engine's category; an SWF id answering -1 is asked again with its vanilla id
+    local CATEGORY = { [4001] = 0, [4100] = 1, [4200] = 2, [7001] = 3, [4402] = 4, [4500] = 5, [4600] = 8, [4900] = 9, [4701] = 7 }
+    sdk.find_type_definition = function(name)
+        if name ~= "chainsaw.ItemIDDefine" then return saved_td(name) end
+        return { get_method = function(_, sig)
+            return sig == "getWeaponCategory(chainsaw.WeaponID)"
+                and { call = function(_, _, id) return CATEGORY[id] or -1 end } or nil
+        end }
+    end
+    local function kind(id, flag)
+        for _, f in ipairs({ "get_IsEquipGun", "get_IsEquipKnife", "get_IsEquipGrenade", "get_IsBareHands" }) do gear[f] = f == flag end
+        gear.get_EquipWeaponID = id
+        clear(); RC.sample(V, 7, { weapon_kind = true })
+        return V.weapon_kind
+    end
+    local function is(op, value) return Cnd.eval_condition({ type = "weapon_kind", op = op, value = value }) end
+    for id, want in pairs({ [4001] = 10, [4100] = 11, [4200] = 12, [7001] = 14, [4402] = 14, [4500] = 15, [4600] = 18, [4900] = 19 }) do
+        check(kind(id, "get_IsEquipGun") == want and is("==", want) and is("==", 0) and not is("~=", 0) and not is("==", 1),
+            "weapon " .. id .. " is gun type " .. want .. " and any gun")
+    end
+    check(kind(4001, "get_IsEquipGun") == 10 and is("~=", 11) and not is("==", 11), "a handgun is not a shotgun")
+    check(kind(4701, "get_IsEquipGun") == 0 and is("==", 0) and not is("==", 10), "a gun of another category is any gun only")
+    check(kind(5000, "get_IsEquipKnife") == 1 and is("==", 1) and is("~=", 0) and kind(5400, "get_IsEquipGrenade") == 2
+        and kind(-1, "get_IsBareHands") == 3 and kind(5100) == 4, "knife, throwable, bare hands and other keep their values")
+    rawset(_G, "SWF", { vanilla_of = function(id) return id == 6811 and 4402 or id end })
+    check(kind(6811, "get_IsEquipGun") == 14 and kind(9998, "get_IsEquipGun") == 0, "an SWF weapon takes its template's type")
+    rawset(_G, "SWF", { vanilla_of = function() error("x") end })
+    check(kind(6811, "get_IsEquipGun") == 0, "an SWF error leaves the gun without a type")
+    rawset(_G, "SWF", nil)
+    clear()
+    check(not is("==", 0) and not is("~=", 0), "an unread weapon matches neither way")
+    ctx.call, sdk.is_managed_object, sdk.find_type_definition = saved_call, saved_managed, saved_td
     clear(); calls = {}
     RC.sample(V, 8, { is_run_loop = true, is_paused = true, dead_type = true })
     check(V.is_run_loop == true and V.is_paused == true and V.dead_type == 3 and not calls.get_IsRun,
